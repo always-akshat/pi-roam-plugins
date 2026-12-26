@@ -11,7 +11,7 @@ const TIMEOUT_MS = 60_000;
 async function gh(args: readonly string[], signal: AbortSignal | undefined): Promise<string> {
 	const PATH = [process.env.PATH ?? "", ...FOLDERS].join(path.delimiter);
 	const { stdout } = await run("gh", [...args], {
-		env: { ...process.env, PATH },
+		env: { ...process.env, PATH, GH_HOST: "github.com", GH_PROMPT_DISABLED: "1" },
 		maxBuffer: Number.POSITIVE_INFINITY,
 		timeout: TIMEOUT_MS,
 		...(signal === undefined ? {} : { signal }),

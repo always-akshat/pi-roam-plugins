@@ -5,6 +5,7 @@ import {
 	SearchField,
 	SheetFrame,
 	useMessages,
+	useMe,
 	useThing,
 	useThings,
 	useWorkspace,
@@ -12,6 +13,7 @@ import {
 import { useState } from "react";
 import { InboxKind } from "../contract.ts";
 import { messages } from "../i18n/messages.ts";
+import { previewLabel, previewURL } from "../preview.ts";
 import { AddItem } from "./add-item.tsx";
 import { Briefs } from "./briefs.tsx";
 import styles from "./inbox.module.css";
@@ -36,6 +38,8 @@ export function InboxSheet({ onClose }: { readonly onClose: () => void }) {
 
 function Inbox({ workspace }: { readonly workspace: WorkspaceId }) {
 	const { t } = useMessages(messages);
+	const me = useMe();
+	const owner = me?.kind === "person" && me.owner;
 	const [query, setQuery] = useState("");
 	const list = useThings(workspace, { kind: InboxKind });
 	const row = list.kind === "ready" ? list.rows[0] : undefined;
@@ -43,6 +47,7 @@ function Inbox({ workspace }: { readonly workspace: WorkspaceId }) {
 	if (hold.kind === "failed") return <ErrorLine text={hold.error} />;
 	if (hold.kind !== "ready") return <RowNote>{t("connecting")}</RowNote>;
 	const { items, link, digest: briefs, waiting, reader } = hold.held.data;
+	const target = owner ? previewURL(query) : undefined;
 	const words = query.trim().toLowerCase();
 	const read = new Set(briefs.map(({ brief }) => brief.url));
 	const unread = items.filter(({ url }) => !read.has(url.split(/[?#]/)[0]?.replace(/\/+$/, "") ?? url));
@@ -58,12 +63,23 @@ function Inbox({ workspace }: { readonly workspace: WorkspaceId }) {
 			<ReaderRow edit={hold.held.can.add} reader={reader} waiting={waiting} workspace={workspace} />
 			<AddItem add={hold.held.can.add} online={link === "connected"} />
 			{link === "connected" ? null : <RowNote>{t(link)}</RowNote>}
-			{!some ? (
-				<RowNote>{t("empty")}</RowNote>
-			) : (
-				<SearchField autoFocus={false} onChange={setQuery} placeholder={t("search")} value={query} />
+			{(some || owner) && (
+				<SearchField
+					autoFocus={false}
+					onChange={setQuery}
+					placeholder={t(owner ? "previewSearch" : "search")}
+					value={query}
+				/>
 			)}
-			{some && found.length + foundBriefs.length === 0 ? <RowNote>{t("noneFound")}</RowNote> : null}
+			{target ? (
+				<a href={query.trim()} rel="noreferrer" target="_blank">
+					{t("previewOpen")} · {previewLabel(target)}
+				</a>
+			) : !some ? (
+				<RowNote>{t("empty")}</RowNote>
+			) : found.length + foundBriefs.length === 0 ? (
+				<RowNote>{t("noneFound")}</RowNote>
+			) : null}
 			<Briefs briefs={foundBriefs} searching={!!words} />
 			{found.length === 0 || briefs.length === 0 ? null : <h3 className={styles.heading}>{t("notSorted")}</h3>}
 			<ul className={styles.items}>
