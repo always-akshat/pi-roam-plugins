@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.3.1]
+
+- Keep the composer focus border inside the field, leave room for activity counts and tighten phone footer spacing.
+
+## [0.3.0]
+
+- Bring the paper and ink palette, quieter metadata and clearer grouping to navigation, chat, the composer and settings.
+
+## [0.2.2]
+
+- Keep one outline per pane while accounts load and follow replaced transcript content.
+
+## [0.2.1]
+
+- Show only your own messages in the conversation outline.
+
+## [0.2.0]
+
+- Add an outline for loaded questions and headings, and refine transcript typography and spacing.
+
 ## [0.1.1]
 
 - Lighter secondary text and code comments in dark.
