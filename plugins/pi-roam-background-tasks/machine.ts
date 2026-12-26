@@ -26,8 +26,8 @@ export async function checkWork(
 	session: SessionId,
 	machine: MachineId,
 	ctx: Context,
+	caller: Caller = { kind: "agent", session },
 ): Promise<void> {
-	const caller: Caller = { kind: "agent", session };
 	checkMachine(machine, caller, await machineAnswer(things, session, machine, caller, ctx));
 }
 

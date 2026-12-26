@@ -63,8 +63,9 @@ export const messages = acpPlugin.messages({
 		tickReport: "Report its limits",
 		agentKind: "ACP Agent",
 		makeIntro:
-			"Adds an ACP agent to the model picker. The agent runs on the machine of the chat folder. Permission requests appear in the Inbox.",
-		needs: (command: string) => `Uses the \`${command}\` command and login on the selected machine.`,
+			"Runs the agent on the machine of the chat folder. New local agents allow everything. Remote agents use native permission modes.",
+		needs: (command: string) =>
+			`Uses the \`${command}\` command on the selected machine, with the login it already has.`,
 		adding: (name: string) => `Asking ${name} for its models. The first time can take a minute or two.`,
 		addedAlready: (name: string) =>
 			`${name} is added already: pick its models in any chat. Add it again only to use it in another mode.`,
@@ -76,6 +77,8 @@ export const messages = acpPlugin.messages({
 		useAgent: (name: string) => `${name} is connected over ACP. Pick one of its models`,
 		addAgent: (name: string) => `Add ${name} over ACP`,
 		mode: "Mode",
+		allowAll: "Allow everything (local only)",
+		allowAllShort: "YOLO · local",
 		running: (title: string) => title,
 		changes: "Changes",
 		step: "Worked",
@@ -141,7 +144,7 @@ export const messages = acpPlugin.messages({
 		tickConfigure: "設定",
 		tickReport: "回報自身限制",
 		agentKind: "ACP Agent",
-		makeIntro: "將 ACP Agent 加入模型選單。Agent 在對話資料夾所在的機器上執行。權限要求會顯示在收件匣中。",
+		makeIntro: "Agent 在對話資料夾所在的機器上執行。本機新增時預設全部允許，遠端使用原生權限模式。",
 		needs: (command: string) => `會使用所選機器上的 \`${command}\` 指令，以及它現有的登入。`,
 		adding: (name: string) => `正在向 ${name} 取得模型清單，第一次可能需要一兩分鐘。`,
 		addedAlready: (name: string) =>
@@ -153,6 +156,8 @@ export const messages = acpPlugin.messages({
 		useAgent: (name: string) => `${name} 已透過 ACP 連接，按一下選模型`,
 		addAgent: (name: string) => `透過 ACP 加入 ${name}`,
 		mode: "模式",
+		allowAll: "全部允許（僅限本機）",
+		allowAllShort: "YOLO · 本機",
 		running: (title: string) => title,
 		changes: "變更",
 		step: "已處理",

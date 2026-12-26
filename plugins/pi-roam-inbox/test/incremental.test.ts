@@ -135,3 +135,11 @@ it("resolves a reply quoting earlier context by reading the full thread", async 
 	);
 	assert.equal(result.baseline.entries.length, 2);
 });
+
+it("backs off after transient failures without exhausting retries", async () => {
+	const { retryDelay } = await import("../brief/briefer.ts");
+	assert.deepEqual(
+		[1, 2, 3, 4, 5, 100].map(retryDelay),
+		[1, 2, 4, 8, 15, 15].map((n) => n * 60000),
+	);
+});

@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.6.3]
+
+- Keep successful GitHub previews for five minutes. Refresh still fetches immediately.
+
+## [0.6.2]
+
+- Read descriptions and replies in one GitHub-style timeline with a jump to the latest comment and a responsive people sidebar.
+
+## [0.6.1]
+
+- Show assignees and outstanding PR review requests, including teams, above the description. Cache successful reads for one minute with a manual refresh.
+
+## [0.6.0]
+
+- Open GitHub issues and pull requests in a read-only sheet from chat or Inbox. Owners can also paste a link in Inbox search. No model or browser session needed.
+
+## [0.5.1]
+
+- Keep the last successful brief during temporary failures and retry with a bounded delay.
+
 ## [0.5.0]
 
 - Show personal actions first. Keep unverified work, follow-ups and quiet threads separate, searchable and read-only.

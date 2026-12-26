@@ -5,6 +5,7 @@ Plugins for [Pi Roam](https://pi.dev/roam).
 | Plugin                                               | What it does                                                                                                                             |
 | ---------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
 | [Mochi](plugins/pi-roam-mochi)                       | A soft, round theme, in light and dark                                                                                                   |
+| [Companion](plugins/pi-roam-companion)               | Optional personal mascots and live status on session rows                                                                                |
 | [ACP agents](plugins/pi-roam-acp)                    | Claude Code, Codex and Antigravity in Pi's own chat                                                                                      |
 | [Connectors](plugins/pi-roam-connectors)             | Notion, Linear, Sentry and more, from cards                                                                                              |
 | [Inbox](plugins/pi-roam-inbox)                       | GitHub, mail, chats and your notes in one list. Early, and needs [mgrd](https://github.com/geminixiang/pi-stuff/tree/main/packages/mgrd) |
@@ -21,7 +22,7 @@ Plugins for [Pi Roam](https://pi.dev/roam).
 
 ## Install
 
-On the Plugins page, choose **Add plugin** and enter `git:github.com/geminixiang/pi-roam-plugins`, or run:
+For the complete bundle, use Pi Roam 1.12 or newer. On the Plugins page, choose **Add plugin** and enter `git:github.com/geminixiang/pi-roam-plugins`, or run:
 
 ```sh
 pi-roam plugin install git:github.com/geminixiang/pi-roam-plugins
@@ -31,7 +32,7 @@ This adds every plugin above. Turn off the ones you don't want on the Plugins pa
 
 ## Develop
 
-Needs Node 26.15.1 or newer.
+Needs Node 26.15.1 or newer. The development and test baseline is Pi Roam 1.12.0.
 
 ```sh
 npm install --ignore-scripts
@@ -42,7 +43,7 @@ npm test
 pi-roam plugin install "$PWD"
 ```
 
-After an edit, press **Apply** on the Plugins page. Each plugin lives in its own folder under `plugins/`.
+After an edit, press **Apply** on the Plugins page. For package.json changes, run `npm install --ignore-scripts` first, then apply and restart Pi. Each plugin lives in its own folder under `plugins/`.
 
 ## License
 

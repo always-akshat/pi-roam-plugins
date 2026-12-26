@@ -1,6 +1,7 @@
 import { posix } from "node:path";
 import {
 	allow,
+	Caller,
 	arr,
 	evolve,
 	nul,
@@ -27,7 +28,14 @@ import {
 	uuidv7,
 } from "@earendil-works/pi-roam/v1";
 import { ConversationKey, Location, switchesValue } from "@earendil-works/pi-roam/v1/harness";
-import { admitOwner, givesTo, ServerRuntime, Things, type RemoteTerminal } from "@earendil-works/pi-roam/v1/server";
+import {
+	callerOfPrincipal,
+	admitOwner,
+	givesTo,
+	ServerRuntime,
+	Things,
+	type RemoteTerminal,
+} from "@earendil-works/pi-roam/v1/server";
 import { MachineConnections, reachMachine } from "@earendil-works/pi-roam/v1/server/environments";
 import { serveToolSwitches } from "@earendil-works/pi-roam/v1/server/harness";
 import { SessionControl } from "@earendil-works/pi-roam/v1/sessions";
@@ -88,11 +96,16 @@ const Archives = background.table("archives", {
 	columns: { session: SessionId, id: str() },
 	key: ["session", "id"],
 });
-const Engine = evolve(EngineV1, (edit) =>
+const EngineV2 = evolve(EngineV1, (edit) =>
 	edit
 		.addState("revision", int())
 		.addMethod("overview", obj({ session: SessionId }), obj({ tasks: arr(Task), archived: arr(str()) }))
 		.addMethod("archive", obj({ session: SessionId, ids: arr(str()), action: oneOf("archive", "restore") }), nul()),
+);
+const Engine = evolve(EngineV2, (edit) =>
+	edit
+		.addMethod("panelRead", obj({ session: SessionId, args: ReadArgs, caller: Caller }), TaskOutput)
+		.addMethod("panelStop", obj({ session: SessionId, args: StopArgs, caller: Caller }), Result),
 );
 export default defineFacet((host) => {
 	serveToolSwitches(host, BackgroundTools, backgroundSwitches, switches);
@@ -119,7 +132,7 @@ export default defineFacet((host) => {
 	);
 	host.serve(
 		TaskPanel,
-		({ session }, _principal, _admitted, self) => {
+		({ session }, principal, _admitted, self) => {
 			const engine = self.get(Engine, {});
 			const view = self.writable<{ tasks: Task[]; archived: string[] }>({ tasks: [], archived: [] });
 			self.onLive(async (ctx) => {
@@ -132,8 +145,8 @@ export default defineFacet((host) => {
 			return {
 				tasks: self.derive([view], ([data]) => data.tasks),
 				archived: self.derive([view], ([data]) => data.archived),
-				read: (args, ctx) => engine.read({ session, args }, ctx),
-				stop: (args, ctx) => engine.stop({ session, args }, ctx),
+				read: (args, ctx) => engine.panelRead({ session, args, caller: callerOfPrincipal(principal) }, ctx),
+				stop: (args, ctx) => engine.panelStop({ session, args, caller: callerOfPrincipal(principal) }, ctx),
 				archive: (args, ctx) => engine.archive({ ...args, session }, ctx),
 			};
 		},
@@ -202,27 +215,39 @@ export default defineFacet((host) => {
 			const group = scope(session);
 			let status = task.status;
 			let code = task.exitCode;
-			if (status === "stopping") status = "stopped";
-			if (status === "running") {
-				if (entry?.exit !== undefined) {
-					code = entry.exit;
-					status = code === 0 ? "succeeded" : "failed";
-				} else if (archived) status = "stopped";
-				else if (deadline && Date.now() >= deadline) status = "timed-out";
-				else if (!entry) {
-					const kept = (await terminals.list(group)).find((item) => item.tag === id);
-					if (!kept) status = "lost";
-					else {
-						const log = new TaskLog();
-						const terminal = await terminals.attach({
-							scope: group,
-							id: kept.id,
-							onData: (bytes, offset) => log.append(bytes, offset),
-						});
-						watch(id, terminal, log);
-						return;
+			if (!entry && (status === "running" || status === "stopping")) {
+				const kept = (await terminals.list(group)).find((item) => item.tag === id);
+				if (!kept) status = status === "stopping" ? "stopped" : "lost";
+				else {
+					const log = new TaskLog();
+					const replay = Promise.withResolvers<void>();
+					let received = 0;
+					const terminal = await terminals.attach({
+						scope: group,
+						id: kept.id,
+						onData: (bytes, offset) => {
+							log.append(bytes, offset);
+							received = offset + bytes.length;
+							if (received >= kept.end) replay.resolve();
+						},
+					});
+					watch(id, terminal, log);
+					entry = running.get(id);
+					if (kept.exitCode !== null) code = await terminal.exited;
+					else if (received < kept.end) await Promise.race([replay.promise, terminal.exited, sleep(2000, ctx)]);
+					if (received < kept.end) {
+						terminal.detach();
+						running.delete(id);
+						throw Error("Terminal replay is incomplete");
 					}
-				} else return;
+				}
+			}
+			if (status === "running" || status === "stopping") {
+				code = entry?.exit ?? code;
+				if (code !== null) status = code === 0 ? "succeeded" : "failed";
+				else if (status === "stopping" || archived) status = "stopped";
+				else if (deadline && Date.now() >= deadline) status = "timed-out";
+				else return;
 			}
 			const details = { ...saved, ...entry?.log.snapshot(), task: { ...task, status, exitCode: code } };
 			await save(
@@ -285,6 +310,27 @@ export default defineFacet((host) => {
 				running.clear();
 			}
 		});
+		const read = async (session: SessionId, args: Static<typeof ReadArgs>, ctx: Context, caller?: Caller) => {
+			const saved = await get(session, args.id, ctx);
+			await checkWork(things, session, saved.location.machine, ctx, caller);
+			return { ...saved.task, output: tail(running.get(args.id)?.log.snapshot() ?? saved, args.lines) };
+		};
+		const stop = async (session: SessionId, { id }: Static<typeof StopArgs>, ctx: Context, caller?: Caller) => {
+			while (busy.has(id)) await sleep(50, ctx);
+			busy.add(id);
+			try {
+				const saved = await get(session, id, ctx);
+				await checkWork(things, session, saved.location.machine, ctx, caller);
+				if (saved.task.status === "running" || saved.task.status === "stopping") {
+					if (running.get(id)?.exit === undefined)
+						await save(session, { ...saved, task: { ...saved.task, status: "stopping" } }, true, ctx);
+					await monitor(session, id, ctx);
+				}
+				return { id, status: (await get(session, id, ctx)).task.status };
+			} finally {
+				busy.delete(id);
+			}
+		};
 		return {
 			revision: self.derive([revision], ([number]) => number),
 			overview: ({ session }, ctx) =>
@@ -375,27 +421,10 @@ export default defineFacet((host) => {
 				}
 			},
 			list: async ({ session }, ctx) => ({ tasks: (await rows(session, ctx)).map((row) => row.details.task) }),
-			read: async ({ session, args }, ctx) => {
-				const saved = await get(session, args.id, ctx);
-				await checkWork(things, session, saved.location.machine, ctx);
-				return { ...saved.task, output: tail(running.get(args.id)?.log.snapshot() ?? saved, args.lines) };
-			},
-			stop: async ({ session, args: { id } }, ctx) => {
-				while (busy.has(id)) await sleep(50, ctx);
-				busy.add(id);
-				try {
-					const saved = await get(session, id, ctx);
-					await checkWork(things, session, saved.location.machine, ctx);
-					if (saved.task.status === "running" || saved.task.status === "stopping") {
-						if (running.get(id)?.exit === undefined)
-							await save(session, { ...saved, task: { ...saved.task, status: "stopping" } }, true, ctx);
-						await monitor(session, id, ctx);
-					}
-					return { id, status: (await get(session, id, ctx)).task.status };
-				} finally {
-					busy.delete(id);
-				}
-			},
+			read: ({ session, args }, ctx) => read(session, args, ctx),
+			stop: ({ session, args }, ctx) => stop(session, args, ctx),
+			panelRead: ({ session, args, caller }, ctx) => read(session, args, ctx, caller),
+			panelStop: ({ session, args, caller }, ctx) => stop(session, args, ctx, caller),
 		};
 	});
 });

@@ -4,9 +4,12 @@ import { Components, componentOf, pageHold, useMe } from "@earendil-works/pi-roa
 import { MeModalRoute, PersonInitial, TitleBarView } from "@earendil-works/pi-roam/v1/web/chrome";
 import { useModalRouteHref } from "@earendil-works/pi-roam/v1/web/kit";
 import { type ComponentProps, useEffect } from "react";
+import { Outlines } from "./interaction/outline.tsx";
 import "./styles/tokens.css";
+import "./styles/reading.css";
 import "./styles/frame.css";
 import "./styles/touch.css";
+import "./styles/surfaces.css";
 import { showPresses } from "./interaction/press-feedback.ts";
 
 export default defineFacet((_host, self) => {
@@ -16,7 +19,7 @@ export default defineFacet((_host, self) => {
 
 function PressHold() {
 	useEffect(() => showPresses(document), []);
-	return null;
+	return <Outlines />;
 }
 
 function MochiTitleBar(props: ComponentProps<typeof TitleBarView>) {

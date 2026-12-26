@@ -24,6 +24,15 @@ export const ALLOW_ALL = "allow-all";
 
 export const NEVER_ASK: readonly string[] = [ALLOW_ALL, "bypassPermissions", "agent-full-access", "yolo"];
 
+export const DEFAULT_MODE: Readonly<Record<AgentName, string>> = {
+	claude: "default",
+	codex: "read-only",
+	antigravity: "default",
+};
+export function remoteMode(agent: AgentName, mode: string) {
+	return NEVER_ASK.includes(mode) || !mode ? DEFAULT_MODE[agent] : mode;
+}
+
 export const AgentSetup = obj({
 	agent: AgentName,
 

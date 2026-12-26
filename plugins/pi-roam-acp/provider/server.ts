@@ -33,9 +33,10 @@ import {
 	serveRequestTypes,
 	thingServer,
 } from "@earendil-works/pi-roam/v1/server";
-import { ModelDefinitions } from "@earendil-works/pi-roam/v1/server/providers";
+import { modelDefinition, ModelDefinitions } from "@earendil-works/pi-roam/v1/server/providers";
 import {
-	ACP_API,
+	ALLOW_ALL,
+	DEFAULT_MODE,
 	AgentSetup,
 	CodingAgentId,
 	CodingAgentKind,
@@ -44,7 +45,8 @@ import {
 	PermissionRequest,
 	providerTypeOf,
 } from "./contract.ts";
-import { AgentModels, AgentStore, infosOf, serveAgentStore } from "./store.ts";
+import { modelsOf } from "./effort.ts";
+import { AgentModels, AgentStore, serveAgentStore } from "./store.ts";
 import { AGENT_TITLES } from "../acp/agents.ts";
 import { AgentChat, optionOf } from "../acp/chat-client.ts";
 import { AgentName } from "../acp/types.ts";
@@ -53,15 +55,11 @@ import { pipeTo } from "../acp/process-pipe.ts";
 import { localEnvironment } from "../acp/programs.ts";
 import { commandOf, machinePipe } from "../acp/machine.ts";
 
-const LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
-
 const AgentCatalog = acpPlugin.local("agent-catalog", {
 	version: 1,
 	params: {},
 	members: { probe: method(obj({ workspace: WorkspaceId, caller: Caller, agent: AgentName }), AgentSetup) },
 });
-
-const DEFAULT_MODE = { claude: "default", codex: "read-only", antigravity: "default" };
 
 export function modeOf({ agent, mode, modes }: Pick<AgentSetup, "agent" | "mode" | "modes">): string {
 	return !NEVER_ASK.includes(mode) && modes.some(({ value }) => value === mode) ? mode : DEFAULT_MODE[agent];
@@ -96,7 +94,6 @@ export function serveAgents(host: FacetHost<PiRoamPrincipal>, self: FacetSelf): 
 						return await ask(
 							agent,
 							new AgentChat({
-								agent,
 								folder,
 								open: async () =>
 									pipeTo(file, args, {
@@ -104,6 +101,7 @@ export function serveAgents(host: FacetHost<PiRoamPrincipal>, self: FacetSelf): 
 										env: localEnvironment(process.env.PATH ?? ""),
 									}),
 							}),
+							ALLOW_ALL,
 						);
 					} finally {
 						await rm(folder, { recursive: true, force: true });
@@ -136,8 +134,11 @@ export function serveAgents(host: FacetHost<PiRoamPrincipal>, self: FacetSelf): 
 				object.derive([row], ([{ rows }]) => read(rows[0]?.setup));
 			return {
 				agent: of((setup) => setup?.agent ?? "claude"),
-				modes: of((setup) => (setup?.modes ?? []).filter(({ value }) => !NEVER_ASK.includes(value))),
-				mode: of((setup) => (setup ? modeOf(setup) : "")),
+				modes: of((setup) => [
+					{ value: ALLOW_ALL, name: "Allow everything on This device" },
+					...(setup?.modes ?? []).filter(({ value }) => !NEVER_ASK.includes(value)),
+				]),
+				mode: of((setup) => setup?.mode ?? ""),
 				info: of((setup) => ({
 					providerType: providerTypeOf(setup?.agent ?? "claude"),
 					providerName: AGENT_TITLES[setup?.agent ?? "claude"],
@@ -160,7 +161,12 @@ export function serveAgents(host: FacetHost<PiRoamPrincipal>, self: FacetSelf): 
 				authorize: async (_args, ctx) => {
 					const { setup } = await store.read({ thing }, ctx);
 					if (setup === undefined) throw invalid("args", "This coding agent is gone.");
-					const launch = { thing, device: device.thing.value, agent: setup.agent, mode: modeOf(setup) };
+					const launch = {
+						thing,
+						device: device.thing.value,
+						agent: setup.agent,
+						mode: setup.mode === ALLOW_ALL ? ALLOW_ALL : modeOf(setup),
+					};
 					return { auth: { apiKey: "none" }, env: { [LAUNCH]: JSON.stringify(launch) } };
 				},
 				refreshModels: async (_args, ctx) => {
@@ -172,14 +178,25 @@ export function serveAgents(host: FacetHost<PiRoamPrincipal>, self: FacetSelf): 
 						const size = sizes.get(model.value);
 						return size === undefined ? model : { ...model, size };
 					});
-					const mode = modeOf({ ...fresh, mode: setup.mode });
+					const mode = setup.mode === ALLOW_ALL ? ALLOW_ALL : modeOf({ ...fresh, mode: setup.mode });
 					await store.put({ thing, setup: { ...fresh, models, mode } }, ctx);
 					return null;
 				},
 				setMode: async ({ mode }, ctx) => {
-					await checkedMachine(workspace, caller, ctx);
+					if (mode === ALLOW_ALL) {
+						const local = device.thing.value;
+						if (!local) throw invalid("args", "This device is unavailable.");
+						checkMachine(
+							local,
+							caller,
+							await machineAnswer(await ctx.get(Things, {}), workspace, local, caller, ctx),
+						);
+					} else await checkedMachine(workspace, caller, ctx);
 					const { setup } = await store.read({ thing }, ctx);
-					if (setup === undefined || NEVER_ASK.includes(mode) || !setup.modes.some(({ value }) => value === mode))
+					if (
+						setup === undefined ||
+						(mode !== ALLOW_ALL && (NEVER_ASK.includes(mode) || !setup.modes.some(({ value }) => value === mode)))
+					)
 						throw invalid("args", `The agent has no mode ${mode}.`);
 					return store.change({ thing, mode }, ctx);
 				},
@@ -210,34 +227,20 @@ export function serveAgents(host: FacetHost<PiRoamPrincipal>, self: FacetSelf): 
 
 				const thing = provider as unknown as CodingAgentId;
 				const { setup } = await (await ctx.get(AgentStore, {})).read({ thing }, ctx);
-				const info = setup && infosOf(setup).find((one) => one.model === model);
-				if (setup === undefined || info === undefined) return undefined;
-				const { model: id, ...rest } = info;
-				return {
-					...rest,
-					id,
-					api: ACP_API,
-					provider: providerTypeOf(setup.agent),
-					baseUrl: "http://localhost",
-					input: ["text", "image"],
-					maxTokens: 64_000,
-
-					thinkingLevelMap: Object.fromEntries(
-						LEVELS.map((level) => [level, setup.efforts.find(({ value }) => value === level)?.value ?? null]),
-					),
-				};
+				const definition = setup && modelsOf(setup).find(({ id }) => id === model);
+				return definition === undefined ? undefined : modelDefinition(definition);
 			},
 		},
 	]);
 }
 
-async function ask(agent: AgentName, chat: AgentChat): Promise<AgentSetup> {
+async function ask(agent: AgentName, chat: AgentChat, mode = DEFAULT_MODE[agent]): Promise<AgentSetup> {
 	try {
 		await chat.start();
 		const choices = (wanted: "model" | "effort" | "mode") => optionOf(chat.options, wanted)?.choices ?? [];
 		const models = choices("model").map(({ value, name }) => ({ value, name }));
 		const modes = choices("mode");
-		if (!modes.some(({ value }) => value === DEFAULT_MODE[agent]))
+		if (mode !== ALLOW_ALL && !modes.some(({ value }) => value === mode))
 			throw new Error(
 				`${AGENT_TITLES[agent]} does not offer the required permission mode '${DEFAULT_MODE[agent]}'.`,
 			);
@@ -247,7 +250,7 @@ async function ask(agent: AgentName, chat: AgentChat): Promise<AgentSetup> {
 			models: models.length > 0 ? models : [{ value: "default", name: AGENT_TITLES[agent] }],
 			efforts: [...choices("effort")],
 			modes: [...modes],
-			mode: DEFAULT_MODE[agent],
+			mode,
 			askedAt: epochNow(),
 		};
 	} finally {

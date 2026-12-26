@@ -1,5 +1,12 @@
+import type { AgentName } from "../acp/types.ts";
+import { AgentStore } from "../provider/store.ts";
+import { CodingAgentKind } from "../provider/contract.ts";
 import {
 	BACKGROUND_CONTEXT,
+	type Ctx,
+	type SessionId,
+	idOf,
+	ThingsList,
 	epochNow,
 	type FacetHost,
 	invalid,
@@ -56,6 +63,7 @@ export function serveRuns(host: FacetHost<PiRoamPrincipal>): void {
 				if (row === undefined) throw invalid("args", `acp: no session ${session}`);
 				const { dataDir } = runtime.value;
 				return new AgentRun({
+					agent: row.agent,
 					program: () => programOf(row.agent, dataDir),
 					folder: row.folder,
 					resume: row.agentSession === "" ? undefined : row.agentSession,
@@ -76,8 +84,10 @@ export function serveRuns(host: FacetHost<PiRoamPrincipal>): void {
 		};
 		return {
 			live: self.derive([live], ([by]) => by as Record<string, Live>),
-			send: async ({ session, text, from }) => {
-				await said((await runOf(session)).send(text, from));
+			send: async ({ session, text, from }, ctx) => {
+				const run = await runOf(session);
+				const mode = from?.by.kind === "agent" ? await delegatedMode(from.by.session, run.agent, ctx) : undefined;
+				await said(run.send(text, from, mode));
 				return null;
 			},
 			stop: async ({ session }) => {
@@ -119,4 +129,21 @@ async function said(work: Promise<void>): Promise<void> {
 	} catch (error) {
 		throw invalid("args", error instanceof Error ? error.message : String(error));
 	}
+}
+
+async function delegatedMode(workspace: SessionId, agent: AgentName, ctx: Ctx<PiRoamPrincipal>) {
+	const agents = await ctx.get(AgentStore, {});
+	const list = await ctx.get(ThingsList, { workspace, kind: CodingAgentKind.name, from: "" });
+	const watched = await list.list.watch(ctx);
+	const { rows } = watched.value;
+	await watched.stop();
+	const matches = [];
+	for (const entry of rows) {
+		if (entry.hidden || !entry.available || !entry.letIn) continue;
+		const thing = idOf(CodingAgentKind, entry);
+		if (!thing) continue;
+		const { setup } = await agents.read({ thing }, ctx);
+		if (setup?.agent === agent) matches.push(setup.mode);
+	}
+	return matches.length === 1 ? matches[0] : undefined;
 }

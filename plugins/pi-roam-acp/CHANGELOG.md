@@ -1,5 +1,30 @@
 # Changelog
 
+## [0.7.0]
+
+- Discover ACP agents on the default machine and run them in the selected chat folder. Never apply a local blanket grant to a remote session.
+- Preserve session isolation, report refused actions, ignore stale tool updates and keep workers alive during permission requests.
+
+## [0.6.0]
+
+- Require Pi Roam 1.12 and show the reasoning levels the agent offers instead of every level.
+- Stop automatic retries when a dispatched ACP prompt loses its reply. Distinguish refusal, cancellation and limits from completed turns.
+- Run native provider and delegation server checks in the default test suite.
+
+## [0.5.4]
+
+- Isolate ACP conversation branches and folder changes. Recover the last local ACP session from Pi history after compaction, without inheriting a parent’s session.
+- Share the ACP handshake, resume/load fallback and server subprocess cleanup across both entry points. Ignore replayed events. Report failed restoration on standalone sessions.
+- Acknowledge prompts on completion instead of enqueue. Preserve streamed replies, reject unsupported new images explicitly and report tool status at handoff without sending raw tool output.
+
+## [0.5.3]
+
+- Use the calling session’s matching ACP permission mode for delegated messages. Prefer one-time grants in Allow everything mode.
+
+## [0.5.2]
+
+- Drain queued ACP results without starting an extra turn, and require the local device for provider launches.
+
 ## [0.5.1]
 
 - Show the activity chip only once, even with subagent tabs open.

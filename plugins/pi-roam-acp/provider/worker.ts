@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import {
 	contribute,
 	type Context,
+	uuidv7,
 	type FacetHost,
 	type FacetSelf,
 	type PiRoamPrincipal,
@@ -14,7 +15,7 @@ import {
 	type Provider,
 	BACKGROUND_CONTEXT,
 } from "@earendil-works/pi-roam/v1";
-import { type ConversationKey } from "@earendil-works/pi-roam/v1/harness";
+import { conversationKey, type ConversationKey } from "@earendil-works/pi-roam/v1/harness";
 import {
 	GenerationTask,
 	hook,
@@ -35,7 +36,7 @@ import {
 	thingHarness,
 } from "@earendil-works/pi-roam/v1/worker/harness";
 import { ModelProviderCode } from "@earendil-works/pi-roam/v1/worker/providers";
-import { CodingAgentKind, LAUNCH, Launch, PermissionRequest, STEP_TOOL, StepArgs } from "./contract.ts";
+import { remoteMode, CodingAgentKind, LAUNCH, Launch, PermissionRequest, STEP_TOOL, StepArgs } from "./contract.ts";
 import { startOf } from "../acp/long-text.ts";
 import { AGENT_TITLES } from "../acp/agents.ts";
 import { machinePipe } from "../acp/machine.ts";
@@ -43,7 +44,8 @@ import { AgentChat, type Step } from "../acp/chat-client.ts";
 import type { AgentName } from "../acp/types.ts";
 import { respond } from "./stream-response.ts";
 
-const MARK = "\u0001geminixiang.acp:";
+import { previous, receiptOf, restore, scopeOf, type Receipt } from "./continuity.ts";
+const MARK = `\u0001geminixiang.acp:${uuidv7()}:`;
 
 const IDLE_MS = 10 * 60_000;
 const OUTPUT_MAX = 50_000;
@@ -51,14 +53,20 @@ const OUTPUT_MAX = 50_000;
 type Desk = {
 	activity?: () => void;
 	context: Context;
+	requests: Map<string, { conversation: ConversationKey; receipt: Receipt | undefined }>;
 	harness: () => OpenHarness | undefined;
 	starter: () => MachineProcessStarter | undefined;
 };
 
-type Kept = { readonly chat: AgentChat; readonly scope: string; idle: NodeJS.Timeout | undefined };
+type Kept = { readonly scope: string; readonly chat: AgentChat; idle: NodeJS.Timeout | undefined };
 
 export function serveAgentsHere(host: FacetHost<PiRoamPrincipal>, self: FacetSelf): void {
-	const desk: Desk = { context: BACKGROUND_CONTEXT, harness: () => undefined, starter: () => undefined };
+	const desk: Desk = {
+		context: BACKGROUND_CONTEXT,
+		requests: new Map(),
+		harness: () => undefined,
+		starter: () => undefined,
+	};
 	const chats = new Map<string, Kept>();
 	const steps = new Map<string, Step>();
 	const learn = new Map<string, (model: string, size: number) => void>();
@@ -90,6 +98,7 @@ export function serveAgentsHere(host: FacetHost<PiRoamPrincipal>, self: FacetSel
 					chat.close();
 				}
 				chats.clear();
+				desk.requests.clear();
 				steps.clear();
 			}
 		});
@@ -120,8 +129,20 @@ export function serveAgentsHere(host: FacetHost<PiRoamPrincipal>, self: FacetSel
 						beforeRequest: async ({ messages }, api, context) => {
 							const { model } = await api.agent(context);
 							if (model === undefined || !agents.has(model.provider)) return undefined;
-							const mark: Message = { role: "user", content: `${MARK}${api.conversationId}`, timestamp: 0 };
+							const conversation = conversationKey(api.conversationId);
+							const token = `${MARK}${conversation}`;
+							const visible = receiptOf(messages, model.provider);
+							const receipt =
+								chats.has(`${conversation}/${model.provider}`) &&
+								visible?.id.startsWith(`${model.provider}/v2:`)
+									? visible
+									: await previous(api, model.provider, context);
+							desk.requests.set(token, { conversation, receipt });
+							const mark: Message = { role: "user", content: token, timestamp: 0 };
 							return { messages: [...messages, mark] };
+						},
+						onRunEnd: (_end, api) => {
+							desk.requests.delete(`${MARK}${api.conversationId}`);
 						},
 					}),
 				],
@@ -147,10 +168,12 @@ function provider(
 
 			const launch = given as Static<typeof Launch>;
 			const last = context.messages.at(-1);
-			const marked = last?.role === "user" && typeof last.content === "string" && last.content.startsWith(MARK);
-
-			const conversation = marked ? ((last.content as string).slice(MARK.length) as ConversationKey) : undefined;
-			const messages = marked ? context.messages.slice(0, -1) : context.messages;
+			const token =
+				last?.role === "user" && last.timestamp === 0 && typeof last.content === "string" ? last.content : "";
+			const request = desk.requests.get(token);
+			desk.requests.delete(token);
+			const conversation = request?.conversation;
+			const messages = request ? context.messages.slice(0, -1) : context.messages;
 			const harness = desk.harness();
 			if (harness === undefined) throw new Error("The session is still starting. Try again.");
 			const place = conversation === undefined ? undefined : await harness.location(conversation, desk.context);
@@ -159,20 +182,30 @@ function provider(
 			const places = Object.values(harness.locations.value);
 			const at = place ?? (places.length === 1 ? places[0] : undefined);
 			if (at === undefined) throw new Error("Choose a single machine and folder for this agent.");
-			const scope = sessionScope(launch.thing, at);
+			const remote = at.machine !== launch.device;
 			const key = `${conversation ?? "aside"}/${launch.thing}`;
-			let kept = conversation === undefined ? undefined : chats.get(key);
-			const mine = `${scope}/`;
-			const known = messages.findLast(
-				(one) => one.role === "assistant" && one.responseId?.startsWith(`${launch.thing}/`),
+			const scope = scopeOf(
+				launch.thing,
+				conversation ?? "aside",
+				options?.sessionId,
+				remote ? sessionScope(launch.thing, at) : at.folder,
 			);
-			const id = known?.role === "assistant" ? known.responseId : undefined;
-			const localUpgrade = at.machine === launch.device && id?.split("/").length === 2;
-			const previous = localUpgrade ? undefined : id;
-			if ((kept && kept.scope !== scope) || (previous && !previous.startsWith(mine))) {
+			const saved = restore(request?.receipt, scope, launch.thing);
+			if (request?.receipt && (!saved || (remote && !request.receipt.id.startsWith(`${scope}/`))))
 				throw new Error(
 					"This agent belongs to another machine or folder, or its location is unknown. Start a new chat.",
 				);
+			let kept = conversation === undefined ? undefined : chats.get(key);
+
+			if (
+				kept !== undefined &&
+				(kept.scope !== scope || (!saved && kept.chat.heard > 0 && !kept.chat.working && !kept.chat.peek()))
+			) {
+				clearTimeout(kept.idle);
+				await kept.chat.stop();
+				kept.chat.close();
+				chats.delete(key);
+				kept = undefined;
 			}
 			if (kept === undefined) {
 				const open = async () => {
@@ -181,15 +214,16 @@ function provider(
 					if (env === undefined || starter === undefined) throw new Error("This session's machine isn't there.");
 					return machinePipe(launch.agent, (opts) => starter.start(env, opts, desk.context));
 				};
-				const resume = previous?.slice(mine.length);
+
 				const chat = new AgentChat({
-					agent: launch.agent,
+					agent: remote ? launch.agent : undefined,
 					activity: () => desk.activity?.(),
 					open,
 					folder: at.folder,
-					resume: place === undefined ? undefined : resume,
+					resume: saved?.session,
+					interruptedThrough: saved?.interruptedThrough,
 				});
-				if (resume !== undefined && known !== undefined) chat.heard = known.timestamp;
+				chat.heard = saved?.heard ?? 0;
 				kept = { chat, scope, idle: undefined };
 				if (conversation !== undefined) chats.set(key, kept);
 			}
@@ -216,12 +250,8 @@ function provider(
 				name: scope,
 				choice: {
 					model: model.id,
-					effort:
-						options?.reasoning === undefined
-							? undefined
-							: (model.thinkingLevelMap?.[options.reasoning] ?? undefined),
-
-					mode: launch.mode,
+					effort: model.thinkingLevelMap?.[options?.reasoning ?? "off"] ?? undefined,
+					mode: remote ? remoteMode(launch.agent, launch.mode) : conversation === undefined ? "" : launch.mode,
 				},
 				messages,
 				signal: options?.signal,

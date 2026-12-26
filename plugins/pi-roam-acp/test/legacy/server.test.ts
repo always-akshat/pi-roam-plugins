@@ -1,5 +1,8 @@
+import type { ConversationView } from "@earendil-works/pi-roam/v1/web";
+import { AgentKind, AgentConversation, SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
+import { CodingAgentKind } from "../../provider/contract.ts";
 import assert from "node:assert/strict";
-import { cp, chmod, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { cp, readFile, chmod, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, it } from "node:test";
@@ -7,14 +10,27 @@ import { fileURLToPath } from "node:url";
 import {
 	BACKGROUND_CONTEXT as context,
 	type Ctx,
+	idOf,
+	sessionOf,
+	ThingsList,
+	uuidv7,
+	withTicks,
 	type PiRoamPrincipal,
 	type Reference,
 	until,
 	type WorkspaceId,
 } from "@earendil-works/pi-roam/v1";
 import { ThisDevice } from "@earendil-works/pi-roam/v1/environments";
-import { makeThing, OneThing, Things } from "@earendil-works/pi-roam/v1/server";
-import { type PagePerson, person, type TestServer, testServer, within } from "@earendil-works/pi-roam/v1/testing";
+import { makeWorkspace, makeThing, OneThing, Things } from "@earendil-works/pi-roam/v1/server";
+import {
+	ids,
+	owner,
+	type PagePerson,
+	person,
+	type TestServer,
+	testServer,
+	within,
+} from "@earendil-works/pi-roam/v1/testing";
 import { type AcpSessionId, AcpSessionKind } from "../../contract.ts";
 
 const ROOT = fileURLToPath(new URL("../../", import.meta.url));
@@ -126,3 +142,66 @@ it("keeps archive separate from stopping and reveals new work", async () => {
 		await until(ref.activity!, (a) => a.state === "succeeded" && !a.archived, within("stop", ctx));
 	});
 });
+
+for (const prompt of ["normal", "disconnect"])
+	it(`native provider submits once at the requested effort: ${prompt}`, async () => {
+		const file = path.join(folder, "effects");
+		const fixture = fileURLToPath(new URL("../fixtures/drop-agent.mjs", import.meta.url));
+		await writeFile(path.join(folder, "agy"), `#!/bin/sh\nexec "${process.execPath}" "${fixture}" "${file}"\n`);
+		const ann = await owner(t, context);
+		const by = { kind: "person", person: ann.person } as const;
+		const session = await t.host.root(async (ctx) => {
+			const things = await ctx.get(Things, {});
+			const { thing: provider } = await makeThing(
+				things,
+				CodingAgentKind,
+				{ workspace: pi, name: "Test", input: { agent: "antigravity" }, by },
+				ctx,
+			);
+			const model = { provider, model: ids.model("default"), thinking: "high" } as const;
+			return sessionOf(
+				(await makeWorkspace(things, SessionWorkspace, { workspace: pi, name: "Trial", input: { model }, by }, ctx))
+					.workspace,
+			);
+		}, context);
+		const submit = async (text: string, count: number) =>
+			(await t.client(ann, context)).root(async (ctx) => {
+				const list = await ctx.get(ThingsList, { workspace: session, kind: AgentKind.name, from: "" });
+				const row = (await until(list.list, (l) => l.rows.length > 0, within("agent", ctx))).rows[0];
+				const thing = idOf(AgentKind, row);
+				assert.ok(thing);
+				const agent = await ctx.get(AgentKind.contract, { workspace: session, thing });
+				const main = await until(agent.main, (v) => v !== null, within("conversation", ctx));
+				assert.ok(main);
+				const feed = await ctx.get(AgentConversation, { session, conversation: main });
+				const send = withTicks(feed, "send");
+				const read = withTicks(feed, "read");
+				assert.ok(send && read);
+				await send.submit({ parts: [text], whenBusy: "steer", requestId: uuidv7() }, ctx);
+				const settled = (await until(
+					read.view,
+					(value) => {
+						const view = value as ConversationView | null;
+						return (
+							view?.docs["pi.live"]?.run === undefined &&
+							view !== null &&
+							view.entries.filter((entry) => entry.kind === "pi.assistant").length >= count
+						);
+					},
+					within("terminal response", ctx),
+				)) as ConversationView;
+				const answers = settled.entries.flatMap((entry) => entry.model ?? []).filter((m) => m.role === "assistant");
+				assert.equal(answers.length, count);
+				return answers.at(-1);
+			}, context);
+		const first = await submit(prompt, 1);
+		assert.equal(await readFile(file, "utf8"), "high\n");
+		assert.equal(first?.stopReason, prompt === "normal" ? "stop" : "aborted");
+		if (prompt === "disconnect") {
+			assert.match(first?.errorMessage ?? "", /outcome unknown/i);
+			t = await t.restart(context);
+			const next = await submit("new message", 2);
+			assert.equal(next?.stopReason, "stop");
+			assert.equal(await readFile(file, "utf8"), "high\nhigh\n");
+		}
+	});

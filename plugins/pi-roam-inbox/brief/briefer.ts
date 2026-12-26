@@ -11,7 +11,7 @@ import {
 } from "@earendil-works/pi-roam/v1";
 import { makeWorkspace, ServerRuntime, Things } from "@earendil-works/pi-roam/v1/server";
 import { SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
-import type { Brief, ReaderChoice } from "../contract.ts";
+import type { ReaderChoice } from "../contract.ts";
 import { type CloudEvent, isCloudEvent, isRecord } from "../events/cloud-event.ts";
 import { EventStore } from "../events/store.ts";
 import { inboxPlugin } from "../plugin.ts";
@@ -25,7 +25,8 @@ import { BriefStore } from "./store.ts";
 
 const LOOK_EVERY_MS = 5_000;
 const RETRY_MS = 60_000;
-const TRIES = 3;
+export const retryDelay = (failures: number) =>
+	Math.min(15 * RETRY_MS, RETRY_MS * 2 ** Math.min(4, Math.max(0, failures - 1)));
 const LOOKED_AT = 1_000;
 
 type Waiting = { readonly url: string; readonly seq: number; readonly event: CloudEvent };
@@ -63,7 +64,11 @@ export function serveBriefer(host: FacetHost<PiRoamPrincipal>): void {
 
 		const sessionFor = async ({ provider, model }: ReaderChoice, ctx: Ctx<PiRoamPrincipal>): Promise<SessionId> => {
 			const known = settings.value.rows[0]?.session;
-			if (known !== undefined && known !== null) return known;
+			if (known) {
+				const [state] = await things.archivedOf({ workspaces: [known] }, ctx);
+				if (state?.archived) throw new Error("Inbox reader is archived");
+				if (state) return known;
+			}
 			const { workspace } = await makeWorkspace(
 				things,
 				SessionWorkspace,
@@ -118,12 +123,19 @@ export function serveBriefer(host: FacetHost<PiRoamPrincipal>): void {
 				if (seq === undefined || seq < thread.seq) left.push(thread);
 			}
 			waiting.set(left.length);
-			if (reader === null) return;
+			if (reader === null) {
+				failures.clear();
+				return;
+			}
+			const pending = new Set(
+				left.map((thread) => JSON.stringify([reader.provider, reader.model, thread.url, thread.seq])),
+			);
+			for (const key of failures.keys()) if (!pending.has(key)) failures.delete(key);
 			for (const thread of left) {
 				if (!enabled(reader)) return;
-				const key = `${thread.url}:${thread.seq}`;
+				const key = JSON.stringify([reader.provider, reader.model, thread.url, thread.seq]);
 				const failed = failures.get(key);
-				if (failed !== undefined && Date.now() - failed.at < RETRY_MS) continue;
+				if (failed !== undefined && Date.now() - failed.at < retryDelay(failed.count)) continue;
 				try {
 					const update = await briefOn(thread, reader, ctx, failed ? "rebuild" : "normal");
 					if (!enabled(reader)) return;
@@ -135,11 +147,10 @@ export function serveBriefer(host: FacetHost<PiRoamPrincipal>): void {
 					if (!enabled(reader)) return;
 					const count = (failed?.count ?? 0) + 1;
 					failures.set(key, { count, at: Date.now() });
-					console.error(`[${inboxPlugin.name}] could not read ${thread.url}:`, error);
-					if (count >= TRIES) {
-						await store.keep({ seq: thread.seq, brief: unread(thread) }, ctx);
-						failures.delete(key);
-					}
+					if (count === 1)
+						console.error(
+							`[${inboxPlugin.name}] could not read event ${thread.seq}; will retry (${error instanceof Error ? error.name : "error"}).`,
+						);
 				}
 			}
 		};
@@ -160,18 +171,4 @@ export function serveBriefer(host: FacetHost<PiRoamPrincipal>): void {
 	contribute(host, inboxPlugin.id("keeps-briefing"), (self) => {
 		self.get(Briefer, {});
 	});
-}
-
-function unread({ url, event }: Waiting): Brief {
-	const title = isRecord(event.data) && typeof event.data.title === "string" ? event.data.title : url;
-	return {
-		url,
-		title,
-		repo: event.subject ?? "",
-		at: event.time ?? "",
-		turn: "unclear",
-		who: "",
-		todo: "",
-		because: "",
-	};
 }

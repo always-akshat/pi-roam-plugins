@@ -8,7 +8,7 @@ import { sessionRequest } from "../../acp/chat-client.ts";
 import { commandOf, machinePipe } from "../../acp/machine.ts";
 import { modeOf } from "../../provider/server.ts";
 import { sessionScope } from "../../provider/worker.ts";
-import { NEVER_ASK } from "../../provider/contract.ts";
+import { ALLOW_ALL, remoteMode, NEVER_ASK } from "../../provider/contract.ts";
 
 it("resolves each executable on the target, outside the checkout", async (t) => {
 	const home = await mkdtemp(path.join(tmpdir(), "machine with spaces-"));
@@ -68,7 +68,7 @@ it("binds the agent session to its provider and machine as well as its folder", 
 	assert.notEqual(sessionScope("other", at), id);
 });
 
-it("retires blanket grants, preserves chosen modes and resets missing choices", () => {
+it("limits blanket grants to the local machine, preserves chosen modes and resets missing choices", () => {
 	for (const [agent, fallback] of [
 		["claude", "default"],
 		["antigravity", "default"],
@@ -77,6 +77,8 @@ it("retires blanket grants, preserves chosen modes and resets missing choices", 
 		const modes = [...NEVER_ASK, fallback, "plan"].map((value) => ({ value, name: value }));
 		for (const mode of [...NEVER_ASK, "gone"]) assert.equal(modeOf({ agent, mode, modes }), fallback);
 		assert.equal(modeOf({ agent, mode: "plan", modes }), "plan");
+		assert.equal(remoteMode(agent, ALLOW_ALL), fallback);
+		assert.equal(remoteMode(agent, "plan"), "plan");
 	}
 });
 

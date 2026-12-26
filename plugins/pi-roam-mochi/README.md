@@ -12,6 +12,12 @@ A soft, round theme for [Pi Roam](https://pi.dev/roam), in light and dark.
   <img src="docs/images/phone-sidebar.png" width="260" alt="The sidebar on a phone, dark">
 </p>
 
+## Reading long conversations
+
+Hover over the short marks at the right edge, tap them or use the keyboard to open the outline. Select one of your own messages to jump. Replies, headings, quoted text and other participants’ messages stay out of the outline. Escape or a click outside closes the list. The marks follow the current section. Each pane indexes only its loaded messages, not hidden history. Scrolling back to load earlier messages extends the outline. No model calls or separate copy of the transcript.
+
+The reading styles use relative spacing and a Chinese reading measure without narrowing code blocks or tables. Inspired by [Cuvii’s typography notes](https://cuvii.dev/notes/zh/typography/).
+
 ## Install
 
 Mochi comes with [pi-roam-plugins](../../README.md#install). Needs Pi Roam 1.10 or newer.
@@ -20,9 +26,9 @@ To get the stock look back, turn Mochi off on the Plugins page.
 
 ## What it changes
 
-- **Colours:** from two [Rex](#credits) themes, Merino Light and Ink Meridian (slightly lightened).
+- **Colours:** warm paper in light mode and blue slate in dark mode, with jade highlights.
 - **Shapes:** larger corner radii, no dividing lines, and panes as cards in a frame.
-- **Sidebar:** taller rows, a capsule for the current session, and a narrower minimum width.
+- **Sidebar:** taller rows, a tinted selection for the current session, and a narrower minimum width.
 - **Account:** your initial instead of your full name.
 - **Touch:** larger targets, and buttons that respond as soon as you press.
 
@@ -47,4 +53,4 @@ Before changing the styles:
 
 ## Credits
 
-Colours and sidebar style come from Rex. Press feedback is adapted from pi-mobile.
+The original palette and sidebar were inspired by Rex. Press feedback is adapted from pi-mobile.

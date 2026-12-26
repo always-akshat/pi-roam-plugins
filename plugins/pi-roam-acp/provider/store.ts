@@ -13,9 +13,9 @@ import {
 	query,
 	str,
 } from "@earendil-works/pi-roam/v1";
-import { type ModelInfo, type ModelId } from "@earendil-works/pi-roam/v1/providers";
-import { ModelRows, modelRows } from "@earendil-works/pi-roam/v1/server/providers";
+import { modelInfo, ModelRows, modelRows } from "@earendil-works/pi-roam/v1/server/providers";
 import { AgentSetup, ALLOW_ALL, CodingAgentId } from "./contract.ts";
+import { modelsOf } from "./effort.ts";
 import type { AgentName } from "../acp/types.ts";
 import { acpPlugin } from "../plugin.ts";
 
@@ -56,18 +56,6 @@ const Agents = evolveTable(AgentsV1, (t) =>
 );
 
 export const AgentModels = acpPlugin.local("agent-models", { version: 1, params: Of, members: { rows: ModelRows } });
-
-const SIZE = 1_000_000;
-const FREE = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
-
-export const infosOf = ({ models, efforts }: AgentSetup): ModelInfo[] =>
-	models.map(({ value, name, size }) => ({
-		model: value as ModelId,
-		name,
-		reasoning: efforts.length > 0,
-		contextWindow: size ?? SIZE,
-		cost: FREE,
-	}));
 
 export function serveAgentStore(host: FacetHost<PiRoamPrincipal>): void {
 	host.serve(AgentStore, (_params, self) => {
@@ -115,7 +103,7 @@ export function serveAgentStore(host: FacetHost<PiRoamPrincipal>): void {
 		return {
 			rows: modelRows(
 				self,
-				self.derive([row], ([{ rows }]) => (rows[0] === undefined ? [] : infosOf(rows[0].setup))),
+				self.derive([row], ([{ rows }]) => (rows[0] === undefined ? [] : modelsOf(rows[0].setup).map(modelInfo))),
 			),
 		};
 	});

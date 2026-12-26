@@ -12,7 +12,7 @@ export function commandOf(agent: AgentName): string[] {
 		[
 			'cd "$HOME" || exit 1',
 			`p=$("\${SHELL:-/bin/sh}" -lic 'printf "\\n__PATH__%s\\n" "$PATH"' </dev/null 2>/dev/null | sed -n 's/^__PATH__//p' | tail -n 1)`,
-			'export PATH="${p:+$p:}$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"',
+			'export PATH="$PATH:${p:+$p:}$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin"',
 			'file=$(command -v "$1") || { echo "$1 is missing on the selected machine." >&2; exit 127; }',
 			'if [ "$#" = 1 ]; then exec "$file" acp; fi',
 			'export "$2=$file"',
@@ -29,6 +29,7 @@ export async function machinePipe(
 	start: (options: MachineProcessOptions) => Promise<MachineProcess>,
 ): Promise<Pipe> {
 	let stderr = "";
+	let omitted = 0;
 	let out: ReadableStreamDefaultController<Uint8Array> | undefined;
 	const output = new ReadableStream<Uint8Array>({
 		start: (controller) => {
@@ -43,13 +44,15 @@ export async function machinePipe(
 			} catch {}
 		},
 		onStderr: (bytes) => {
-			stderr = (stderr + Buffer.from(bytes).toString()).slice(-2_000);
+			const all = stderr + Buffer.from(bytes).toString();
+			omitted += Math.max(0, all.length - 2000);
+			stderr = all.slice(-2000);
 		},
 	});
 	return {
 		input: new WritableStream({ write: (bytes) => process.write(bytes) }),
 		output,
-		stderr: () => stderr,
+		stderr: () => (omitted ? `[${omitted} characters omitted] ${stderr}` : stderr),
 		ended: process.exited.catch(() => undefined),
 		close: () => process.close(),
 	};

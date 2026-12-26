@@ -1,6 +1,7 @@
-import { type ChildProcess, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { access, constants } from "node:fs/promises";
 import { createServer } from "node:net";
+import { setTimeout as pause } from "node:timers/promises";
 import path from "node:path";
 
 const FOLDERS = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"];
@@ -18,7 +19,7 @@ export const contextFor = (seconds: number) =>
 		? WHOLE_CONTEXT
 		: Math.min(WHOLE_CONTEXT, Math.ceil((seconds + SPARE_SECONDS) * CONTEXT_PER_SECOND));
 
-type Running = { readonly address: string; readonly process: ChildProcess };
+type Running = { readonly address: string; readonly signal: AbortSignal };
 
 export async function whisperProgram(): Promise<string | undefined> {
 	const folders = [...(process.env.PATH ?? "").split(path.delimiter), ...FOLDERS].filter((folder) => folder !== "");
@@ -38,6 +39,7 @@ export async function whisperProgram(): Promise<string | undefined> {
 export class Whisper {
 	readonly #model: string;
 	#running: Promise<Running> | undefined;
+	#controller: AbortController | undefined;
 	#idle: NodeJS.Timeout | undefined;
 	#busy = 0;
 
@@ -60,14 +62,18 @@ export class Whisper {
 		clearTimeout(this.#idle);
 		this.#busy++;
 		try {
-			const { address } = await (this.#running ??= this.#start());
+			const { address, signal } = await (this.#running ??= this.#start());
 			const form = new FormData();
 			form.set("file", new Blob([new Uint8Array(wav)]), "speech.wav");
 			form.set("response_format", "json");
 			form.set("temperature", "0");
 			form.set("audio_ctx", String(contextFor(seconds)));
 			if (prompt !== "") form.set("prompt", prompt);
-			const answer = await fetch(address, { method: "POST", body: form, signal: AbortSignal.timeout(ANSWER_MS) });
+			const answer = await fetch(address, {
+				method: "POST",
+				body: form,
+				signal: AbortSignal.any([signal, AbortSignal.timeout(ANSWER_MS)]),
+			});
 			const said: unknown = await answer.json();
 			if (
 				!answer.ok ||
@@ -86,54 +92,56 @@ export class Whisper {
 
 	stop(): void {
 		clearTimeout(this.#idle);
-		const running = this.#running;
 		this.#running = undefined;
-		void running?.then(
-			({ process: child }) => child.kill(),
-			() => {},
-		);
+		this.#controller?.abort();
+		this.#controller = undefined;
 	}
-
 	async #start(): Promise<Running> {
+		const controller = new AbortController();
+		this.#controller = controller;
+		const { signal } = controller;
+		const release = () => {
+			if (this.#controller === controller) {
+				this.#running = undefined;
+				this.#controller = undefined;
+			}
+			controller.abort();
+		};
 		try {
 			const program = await whisperProgram();
 			if (program === undefined) throw new Error("whisper-server is not installed");
 			const port = await freePort();
+			signal.throwIfAborted();
 			const child = spawn(program, ["-m", this.#model, "-l", "zh", "--host", "127.0.0.1", "--port", String(port)], {
 				stdio: "ignore",
 			});
-			const ended = new Promise<never>((_resolve, reject) => {
-				child.once("error", reject);
-				child.once("exit", (code) => reject(new Error(`whisper-server ended (${code})`)));
-			});
-			child.once("exit", () => {
-				this.#running = undefined;
-			});
-			ended.catch(() => {});
+			const kill = () => {
+				if (child.exitCode === null && child.signalCode === null) child.kill();
+			};
+			signal.addEventListener("abort", kill, { once: true });
+			child.once("error", release);
+			child.once("exit", release);
 			const home = `http://127.0.0.1:${port}/`;
-			await Promise.race([ended, answers(home)]).catch((error: unknown) => {
-				child.kill();
-				throw error;
-			});
-			return { address: `${home}inference`, process: child };
+			await answers(home, AbortSignal.any([signal, AbortSignal.timeout(START_MS)]));
+			signal.throwIfAborted();
+			return { address: `${home}inference`, signal };
 		} catch (error) {
-			this.#running = undefined;
+			release();
 			throw error;
 		}
 	}
 }
-
-async function answers(address: string): Promise<void> {
+async function answers(address: string, signal: AbortSignal): Promise<void> {
 	const until = Date.now() + START_MS;
 	while (Date.now() < until) {
 		if (
-			await fetch(address).then(
+			await fetch(address, { signal }).then(
 				({ ok }) => ok,
 				() => false,
 			)
 		)
 			return;
-		await new Promise((resolve) => setTimeout(resolve, 200));
+		await pause(200, undefined, { signal });
 	}
 	throw new Error("whisper-server did not start");
 }

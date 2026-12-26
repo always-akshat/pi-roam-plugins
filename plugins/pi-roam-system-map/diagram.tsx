@@ -6,15 +6,16 @@ import {
 	useAction,
 	useMessages,
 } from "@earendil-works/pi-roam/v1/web";
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type PointerEvent } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type PointerEvent } from "react";
 import type { MapKind, Service, Spec } from "./contract.ts";
+import { attachTrackpad, identity, magnify } from "./camera.ts";
 import { messages } from "./messages.ts";
 import { validate } from "./model.ts";
 import { layout, curve, spark, W, H } from "./layout.ts";
 import styles from "./map.module.css";
 export const read = ["snapshot"] as const;
 const colors = { unknown: "#8393a6", healthy: "#168268", busy: "#3673bf", warning: "#b66612", offline: "#ca4454" };
-const identity = { x: 0, y: 0, k: 1 };
+
 const pair = (a: string, b: string) => `${a}:${b}`;
 function download(svg: SVGSVGElement, width: number, height: number) {
 	const copy = svg.cloneNode(true);
@@ -30,7 +31,17 @@ function download(svg: SVGSVGElement, width: number, height: number) {
 	a.click();
 	setTimeout(() => URL.revokeObjectURL(url), 30000);
 }
-function Card({ node, selected, choose }: { node: Service; selected: boolean; choose: () => void }) {
+function Card({
+	node,
+	marked,
+	selected,
+	choose,
+}: {
+	node: Service;
+	marked: boolean;
+	selected: boolean;
+	choose: () => void;
+}) {
 	const { t } = useMessages(messages);
 	const status = node.status ?? "unknown";
 	const color = colors[status];
@@ -40,7 +51,7 @@ function Card({ node, selected, choose }: { node: Service; selected: boolean; ch
 	return (
 		<g
 			role="treeitem"
-			aria-label={`${node.name} · ${t(status)}`}
+			aria-label={`${node.name} · ${t(status)}${marked ? ` · ${t("focus")}` : ""}`}
 			aria-selected={selected}
 			tabIndex={0}
 			data-service={node.id}
@@ -63,6 +74,20 @@ function Card({ node, selected, choose }: { node: Service; selected: boolean; ch
 				stroke={selected ? "#28776c" : "#ccd7df"}
 				strokeWidth={selected ? 2.5 : 1}
 			/>
+			{marked && (
+				<rect
+					data-map-focus=""
+					x="-5"
+					y="-5"
+					width={W + 10}
+					height={H + 10}
+					rx="18"
+					fill="none"
+					stroke="#6e91ed"
+					strokeDasharray="5 4"
+					strokeWidth="2.5"
+				/>
+			)}
 			<circle cx="16" cy="19" r="4" fill={color} />
 			<text x="27" y="23" fill={color} fontSize="13" fontWeight="600">
 				{t(status)}
@@ -129,7 +154,7 @@ export function Diagram({ held }: ThingViewProps<typeof MapKind, typeof read>) {
 	const action = useAction(held);
 	const [draft, setDraft] = useState<{ text: string; revision: number }>();
 	const [error, setError] = useState("");
-	const [selection, setSelection] = useState<{ node?: string; path?: string; focus?: string }>({});
+	const [selection, setSelection] = useState<{ node?: string; path?: string }>({});
 	const [camera, setCamera] = useState(identity);
 	const svg = useRef<SVGSVGElement>(null);
 	const origin = useRef({ x: 0, y: 0 });
@@ -147,9 +172,8 @@ export function Diagram({ held }: ThingViewProps<typeof MapKind, typeof read>) {
 		return () => observer.disconnect();
 	}, []);
 	const { points, width, height } = useMemo(() => layout(spec, vertical), [spec, vertical]);
-	const following = selection.focus !== spec.focus;
-	const selected = following ? spec.focus : selection.node;
-	const path = following ? undefined : spec.paths?.find((p) => p.name === selection.path);
+	const selected = selection.node;
+	const path = spec.paths?.find((p) => p.name === selection.path);
 	const service = spec.nodes.find((n) => n.id === selected);
 	const route = new Set(path?.via.slice(1).map((id, i) => pair(path.via[i] ?? "", id)));
 	const nearby = new Set<string>(path?.via ?? []);
@@ -161,21 +185,12 @@ export function Diagram({ held }: ThingViewProps<typeof MapKind, typeof read>) {
 			}
 		}
 	if (service) nearby.add(service.id);
-	const focus = (id?: string) => setSelection({ node: id, focus: spec.focus });
-	const zoom = useCallback(
-		(factor: number) => setCamera((old) => ({ ...old, k: Math.min(6, Math.max(0.4, old.k * factor)) })),
-		[],
-	);
+	const focus = (id?: string) => setSelection({ node: id });
+	const zoom = (factor: number) => setCamera((c) => magnify(c, factor));
 	useEffect(() => {
 		const el = svg.current;
-		if (!el) return;
-		const wheel = (e: WheelEvent) => {
-			e.preventDefault();
-			zoom(e.deltaY < 0 ? 1.12 : 1 / 1.12);
-		};
-		el.addEventListener("wheel", wheel, { passive: false });
-		return () => el.removeEventListener("wheel", wheel);
-	}, [zoom]);
+		if (el) return attachTrackpad(el, width, height, setCamera);
+	}, [width, height]);
 	const move = (e: PointerEvent<SVGSVGElement>) => {
 		const before = drag.current;
 		if (!before || before.id !== e.pointerId) return;
@@ -191,7 +206,7 @@ export function Diagram({ held }: ThingViewProps<typeof MapKind, typeof read>) {
 		setDraft({ revision, text: JSON.stringify(spec, null, 2) });
 	};
 	function save() {
-		if (!draft || !edit || draft.revision !== revision) return;
+		if (!draft || !edit || action.pending || draft.revision !== revision) return;
 		let parsed: Spec;
 		try {
 			parsed = validate(JSON.parse(draft.text));
@@ -228,7 +243,7 @@ export function Diagram({ held }: ThingViewProps<typeof MapKind, typeof read>) {
 										aria-label={t("all")}
 										value={path?.name ?? ""}
 										onChange={(e) => {
-											setSelection({ path: e.target.value, focus: spec.focus });
+											setSelection({ path: e.target.value });
 											menu.onOpenChange(false);
 										}}
 									>
@@ -239,7 +254,7 @@ export function Diagram({ held }: ThingViewProps<typeof MapKind, typeof read>) {
 									</select>
 								) : null}
 								<div className={styles.actions}>
-									<button type="button" aria-label={t("out")} onClick={() => zoom(0.8)}>
+									<button type="button" aria-label={t("out")} onClick={() => zoom(1 / 1.1)}>
 										−
 									</button>
 									<button
@@ -251,7 +266,7 @@ export function Diagram({ held }: ThingViewProps<typeof MapKind, typeof read>) {
 									>
 										{t("fit")}
 									</button>
-									<button type="button" aria-label={t("in")} onClick={() => zoom(1.25)}>
+									<button type="button" aria-label={t("in")} onClick={() => zoom(1.1)}>
 										+
 									</button>
 								</div>
@@ -316,8 +331,8 @@ export function Diagram({ held }: ThingViewProps<typeof MapKind, typeof read>) {
 							e.preventDefault();
 						}
 						if (e.key === "0") setCamera(identity);
-						if (e.key === "+") zoom(1.25);
-						if (e.key === "-") zoom(0.8);
+						if (e.key === "+") zoom(1.1);
+						if (e.key === "-") zoom(1 / 1.1);
 						if (e.key === "Escape") focus();
 					}}
 				>
@@ -364,10 +379,11 @@ export function Diagram({ held }: ThingViewProps<typeof MapKind, typeof read>) {
 							<g
 								key={n.id}
 								transform={`translate(${pos.x} ${pos.y})`}
-								opacity={nearby.size && !nearby.has(n.id) ? 0.42 : 1}
+								opacity={nearby.size && !nearby.has(n.id) && spec.focus !== n.id ? 0.42 : 1}
 							>
 								<Card
 									node={n}
+									marked={spec.focus === n.id}
 									selected={selected === n.id || !!path?.via.includes(n.id)}
 									choose={() => focus(selected === n.id ? undefined : n.id)}
 								/>

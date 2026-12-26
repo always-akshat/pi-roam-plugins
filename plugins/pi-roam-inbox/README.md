@@ -2,6 +2,14 @@
 
 What happens outside Pi Roam, in one list: GitHub, mail, chats, workers and your own notes.
 
+## GitHub quick view
+
+As a Pi owner, click a github.com issue or pull request link in chat or Inbox. Or paste a link into Inbox search and press **Read here**. Escape or Close returns to the previous view. Ctrl/Cmd-click or **Open on GitHub** keeps the original site available. Links to files, checks and other subpages still open normally.
+
+Assignees and pending PR reviewers (people and teams) appear on the right, or above the description on narrow screens. Read the description and replies in chronological order. Jump to the latest comment from the header or follow a direct comment link to its highlighted entry.
+
+Only opening the sheet asks the server's signed-in `gh` for the description, comments, PR reviews and inline discussion. The panel doesn't require mgrd or a model, write to GitHub, add a chat message or persist the result. Successful quick views stay in server memory for up to five minutes (32 entries, keyed by owner and thread). The time beside **Refresh** is the fetch time. Refresh bypasses the cache. Images are links. It is a reading view, not a synchronized snapshot, diff viewer or CI check. The separate automatic briefing feature below has its own data policy.
+
 ## Needs mgrd
 
 The plugin doesn't collect anything itself yet. It reads from [mgrd](https://github.com/geminixiang/pi-stuff/tree/main/packages/mgrd), a small service that has to run on the same macOS or Linux machine. Without it the list stays empty and you can't add notes. To receive GitHub notifications, sign in with `gh auth login`, then run `mgrd service enable github-bridge`.

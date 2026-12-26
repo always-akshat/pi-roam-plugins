@@ -1,5 +1,5 @@
 import { defineFacet, invalid, uuidv7 } from "@earendil-works/pi-roam/v1";
-import { thingServer } from "@earendil-works/pi-roam/v1/server";
+import { admitOwner, thingServer } from "@earendil-works/pi-roam/v1/server";
 import { Briefer, serveBriefer } from "./brief/briefer.ts";
 import { BriefStore, serveBriefStore } from "./brief/store.ts";
 import { InboxKind, type Item } from "./contract.ts";
@@ -9,10 +9,41 @@ import { publish } from "./events/mgrd.ts";
 import { EventStore, serveEventStore } from "./events/store.ts";
 import { summaryOf } from "./events/summary.ts";
 
+import { GitHubPreview, previewURL } from "./preview.ts";
+import { PreviewCache } from "./brief/preview-cache.ts";
+import { discussion } from "./brief/discussion.ts";
+import { readGitHub } from "./brief/github.ts";
+
 const SHOWN = 100;
 const BRIEFS_SHOWN = 300;
 
 export default defineFacet((host) => {
+	const previews = new PreviewCache((url) => discussion(url, readGitHub(undefined)));
+	host.serve(
+		GitHubPreview,
+		(_args, principal) => {
+			const readWithPeople = async ({ url, refresh }: { url: string; refresh?: boolean }) => {
+				const source = previewURL(url);
+				if (!source || principal.kind !== "person")
+					throw invalid("args", "Expected a GitHub issue or pull request.");
+				try {
+					return await previews.read(principal.person, source, refresh);
+				} catch {
+					throw invalid("args", "GitHub discussion unavailable.");
+				}
+			};
+			return {
+				readWithPeople,
+				read: async (args) => {
+					const {
+						thread: { assignees: _assignees, reviewers: _reviewers, ...legacy },
+					} = await readWithPeople(args);
+					return legacy;
+				},
+			};
+		},
+		{ admit: admitOwner },
+	);
 	serveEventStore(host);
 	serveCollector(host);
 	serveBriefStore(host);
