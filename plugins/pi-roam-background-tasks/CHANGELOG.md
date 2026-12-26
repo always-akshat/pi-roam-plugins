@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.3.2]
+
+- Replay kept output before stopping or timing out, and check the person’s own access for panel controls.
+
 ## [0.3.1]
 
 - Show the activity chip only once, even with subagent tabs open.
