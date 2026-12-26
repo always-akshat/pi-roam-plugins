@@ -15,12 +15,12 @@ import {
 	obj,
 	type PiRoamPrincipal,
 	type WorkspaceId,
+	type ThingId,
 } from "@earendil-works/pi-roam/v1";
 import type { ModelsRefreshedAt } from "@earendil-works/pi-roam/v1/providers";
 import { serveRequestTypes, ServerRuntime, thingServer } from "@earendil-works/pi-roam/v1/server";
-import { ModelDefinitions } from "@earendil-works/pi-roam/v1/server/providers";
+import { modelDefinition, ModelDefinitions } from "@earendil-works/pi-roam/v1/server/providers";
 import {
-	ACP_API,
 	type AgentSetup,
 	ALLOW_ALL,
 	CodingAgentId,
@@ -30,15 +30,14 @@ import {
 	PermissionRequest,
 	providerTypeOf,
 } from "./contract.ts";
-import { AgentModels, AgentStore, infosOf, serveAgentStore } from "./store.ts";
+import { modelsOf } from "./effort.ts";
+import { AgentModels, AgentStore, serveAgentStore } from "./store.ts";
 import { AGENT_TITLES } from "../acp/agents.ts";
 import { AgentChat, optionOf } from "../acp/chat-client.ts";
 import { AgentName } from "../acp/types.ts";
 import { acpPlugin } from "../plugin.ts";
 import { pipeTo } from "../acp/process-pipe.ts";
 import { programOf } from "../acp/programs.ts";
-
-const LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 
 const AgentAsking = acpPlugin.local("agent-asking", {
 	version: 1,
@@ -49,7 +48,7 @@ const AgentAsking = acpPlugin.local("agent-asking", {
 export function serveAgents(
 	host: FacetHost<PiRoamPrincipal>,
 	self: FacetSelf,
-	checkDevice: (workspace: WorkspaceId, caller: Caller, ctx: Ctx<PiRoamPrincipal>) => Promise<void>,
+	checkDevice: (workspace: WorkspaceId, caller: Caller, ctx: Ctx<PiRoamPrincipal>) => Promise<ThingId>,
 ): void {
 	serveAgentStore(host);
 	host.serve(AgentAsking, (_params, object) => {
@@ -102,8 +101,15 @@ export function serveAgents(
 				authorize: async (_args, ctx) => {
 					const { setup } = await store.read({ thing }, ctx);
 					if (setup === undefined) throw invalid("args", "This coding agent is gone.");
+					const device = await checkDevice(workspace, caller, ctx);
 					const { file, args, env } = await said(programOf(setup.agent, runtime.value.dataDir));
-					const launch = { thing, argv: [file, ...args], env: JSON.stringify(env), mode: setup.mode };
+					const launch = {
+						device,
+						thing,
+						argv: [file, ...args],
+						env: JSON.stringify(env),
+						mode: setup.mode,
+					};
 					return { auth: { apiKey: "none" }, env: { [LAUNCH]: JSON.stringify(launch) } };
 				},
 				refreshModels: async (_args, ctx) => {
@@ -154,22 +160,8 @@ export function serveAgents(
 
 				const thing = provider as unknown as CodingAgentId;
 				const { setup } = await (await ctx.get(AgentStore, {})).read({ thing }, ctx);
-				const info = setup && infosOf(setup).find((one) => one.model === model);
-				if (setup === undefined || info === undefined) return undefined;
-				const { model: id, ...rest } = info;
-				return {
-					...rest,
-					id,
-					api: ACP_API,
-					provider: providerTypeOf(setup.agent),
-					baseUrl: "http://localhost",
-					input: ["text", "image"],
-					maxTokens: 64_000,
-
-					thinkingLevelMap: Object.fromEntries(
-						LEVELS.map((level) => [level, setup.efforts.find(({ value }) => value === level)?.value ?? null]),
-					),
-				};
+				const definition = setup && modelsOf(setup).find(({ id }) => id === model);
+				return definition === undefined ? undefined : modelDefinition(definition);
 			},
 		},
 	]);

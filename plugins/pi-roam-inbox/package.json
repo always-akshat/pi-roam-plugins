@@ -1,6 +1,6 @@
 {
 	"name": "@geminixiang/pi-roam-inbox",
-	"description": "What happens outside Pi Roam, collected as CloudEvents from mgrd.",
+	"description": "What happens outside Pi Roam (GitHub, mail, chats, workers), collected as CloudEvents from mgrd.",
 	"keywords": [
 		"cloudevents",
 		"inbox",
@@ -24,7 +24,7 @@
 		"test": "node --disable-warning=ExperimentalWarning --import @earendil-works/pi-roam/v1/testing/register --test --test-timeout=60000 test/*.test.ts"
 	},
 	"devDependencies": {
-		"@earendil-works/pi-roam": "1.11.0"
+		"@earendil-works/pi-roam": "1.12.0"
 	},
 	"peerDependencies": {
 		"@earendil-works/pi-roam": "^1.10.0"

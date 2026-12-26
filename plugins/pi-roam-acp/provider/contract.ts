@@ -61,7 +61,7 @@ export const ACP_API = "agent-client-protocol";
 export const providerTypeOf = (agent: AgentName) => `acp-${agent}` as ProviderTypeId;
 
 export const LAUNCH = "ACP_LAUNCH";
-export const Launch = obj({ thing: str(), argv: arr(str()), env: str(), mode: str() });
+export const Launch = obj({ device: str(), thing: str(), argv: arr(str()), env: str(), mode: str() });
 
 export const STEP_TOOL = "coding_agent_step";
 export const StepArgs = obj({ step: str(), title: str(), kind: ToolKind });

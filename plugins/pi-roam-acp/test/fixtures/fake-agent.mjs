@@ -25,6 +25,15 @@ const answers = {
 		const { text } = prompt[0];
 		stopped = false;
 		if (text === "die") process.exit(1);
+		if (["refusal", "max_tokens", "max_turn_requests", "cancelled"].includes(text)) {
+			update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Partial." } });
+			return { stopReason: text, usage: { inputTokens: 2, outputTokens: 1, totalTokens: 3 } };
+		}
+		if (text === "die-with-step") {
+			update(sessionId, { sessionUpdate: "tool_call", toolCallId: "unfinished", title: "Writing" });
+			await sleep(20);
+			process.exit(1);
+		}
 		if (text === "work") {
 			const think = { type: "text", text: "Look first." };
 			update(sessionId, { sessionUpdate: "agent_thought_chunk", content: think });

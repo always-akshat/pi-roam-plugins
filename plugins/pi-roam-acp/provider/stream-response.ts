@@ -8,6 +8,7 @@ import {
 	type Api,
 } from "@earendil-works/pi-roam/v1/worker";
 import { ALLOW_ALL, STEP_TOOL, type StepArgs } from "./contract.ts";
+import { UNKNOWN_OUTCOME, unknownOutcome } from "../acp/prompt-outcome.ts";
 import { endOf } from "../acp/long-text.ts";
 import type { AgentChat, Choice, Step, TurnEvent } from "../acp/chat-client.ts";
 
@@ -61,6 +62,10 @@ export function respond(model: Model<Api>, begin: () => Promise<Turn>): Assistan
 			if (turn?.signal?.aborted === true) {
 				await turn.chat.stop();
 				fail("aborted", "Stopped");
+			} else if (turn && message.responseId !== undefined) {
+				await turn.chat.stop();
+				message.content.push({ type: "text", text: UNKNOWN_OUTCOME });
+				fail("aborted", unknownOutcome(turn.chat.session, error));
 			} else fail("error", error instanceof Error ? error.message : String(error));
 		} finally {
 			if (turn?.plain === true) turn.chat.close();
@@ -115,18 +120,22 @@ async function answer(turn: Turn, message: AssistantMessage, stream: AssistantMe
 				return;
 			}
 			if (event.kind !== "end") continue;
-			if (event.error !== undefined) throw new Error(event.error);
-			if (event.aborted) {
+			if (event.error !== undefined) {
+				if (event.reason !== undefined) message.rawStopReason = event.reason;
+				const notice = event.reason === undefined ? UNKNOWN_OUTCOME : event.error;
+				part.say("text", message.content.length ? `\n\n${notice}` : notice);
 				part.close();
 				spend(message, chat, true);
 				if (turn.plain === true) chat.close();
 				message.stopReason = "aborted";
-				stream.push({ type: "error", reason: "aborted", error: { ...message, errorMessage: "Stopped" } });
+				stream.push({ type: "error", reason: "aborted", error: { ...message, errorMessage: event.error } });
 				stream.end();
 				return;
 			}
-			if (chat.waiting.length > 0) {
-				chat.prompt(chat.waiting.splice(0));
+			if (chat.waiting) {
+				const { blocks, through } = chat.waiting;
+				chat.waiting = undefined;
+				chat.prompt(blocks, through);
 				part.say("text", "\n\n");
 				continue;
 			}
@@ -134,6 +143,7 @@ async function answer(turn: Turn, message: AssistantMessage, stream: AssistantMe
 			spend(message, chat, true);
 			if (chat.figures.size > 0) turn.learned(chat.figures.size);
 			if (turn.plain === true) chat.close();
+			message.rawStopReason = "end_turn";
 			stream.push({ type: "done", reason: "stop", message });
 			stream.end();
 			return;
@@ -149,23 +159,37 @@ async function hand(turn: Turn): Promise<void> {
 	const { chat, choice, messages, plain, signal } = turn;
 	chat.rejectAll = plain === true;
 	chat.allowAll = choice.mode === ALLOW_ALL && plain !== true;
-	const goesOn = chat.working && plain !== true && isAnswered(messages);
-	if (chat.working && !goesOn) await chat.stop();
+	const pending = chat.working || chat.peek() !== undefined;
+	const goesOn = pending && plain !== true && isAnswered(messages);
+	if (pending && !goesOn) await chat.stop();
 	signal?.throwIfAborted();
 	if (!goesOn) {
+		const boundary = chat.interruptedThrough;
+		if (boundary !== undefined && !messages.some((m) => m.role === "user" && m.timestamp > boundary))
+			throw new Error("Previous ACP turn interrupted. Check external changes and send a new message to continue.");
 		await chat.start();
 		signal?.throwIfAborted();
 		await chat.choose(choice);
 		signal?.throwIfAborted();
 	}
-	const fresh = messages.filter(({ timestamp }) => timestamp > chat.heard);
-	const said = fresh.filter(({ role }) => role === "user");
-	const content = goesOn ? said.flatMap(blocksOf) : saidOf(fresh, messages, idOf(turn));
-	for (const { timestamp } of messages) {
-		if (timestamp > chat.heard) chat.heard = timestamp;
-	}
-	if (goesOn) chat.waiting.push(...content);
-	else chat.prompt(content);
+	const own = idOf(turn);
+	const last =
+		goesOn || !chat.heard || chat.interruptedThrough !== undefined
+			? -1
+			: messages.findLastIndex(
+					(message) =>
+						message.role === "assistant" &&
+						message.responseId === own &&
+						message.stopReason === "stop" &&
+						message.timestamp >= chat.sentThrough,
+				);
+	const fresh =
+		last >= 0 ? messages.slice(last + 1) : messages.filter(({ timestamp }) => timestamp > chat.sentThrough);
+	const through = fresh.reduce((max, message) => Math.max(max, message.timestamp), chat.sentThrough);
+	if (goesOn) {
+		const blocks = fresh.filter(({ role }) => role === "user").flatMap(blocksOf);
+		if (blocks.length) chat.waiting = { blocks, through };
+	} else chat.prompt(saidOf(fresh, messages, own), through);
 }
 
 function isAnswered(messages: readonly Message[]): boolean {
@@ -179,6 +203,10 @@ function saidOf(fresh: readonly Message[], all: readonly Message[], own: string)
 		.slice(0, from)
 		.flatMap((message) => {
 			if (message.role === "assistant" && message.responseId === own) return [];
+			if (message.role === "toolResult" && message.toolName !== STEP_TOOL)
+				return [
+					`Tool ${message.toolName}: ${message.isError ? "failed" : "completed"} (raw output not forwarded; verify before acting).`,
+				];
 			const text = wordsIn(message);
 			return text === "" || (message.role !== "user" && message.role !== "assistant")
 				? []

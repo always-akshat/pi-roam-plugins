@@ -5,7 +5,7 @@ Claude Code, Codex and Antigravity in the model picker of [Pi Roam](https://pi.d
 ## Set up
 
 1. Install the agent you want on the machine your Pi runs on, and sign in there: `claude`, `codex` or `agy`.
-2. Install [pi-roam-plugins](../../README.md#install). Needs Pi Roam 1.10 or newer.
+2. Install [pi-roam-plugins](../../README.md#install). Needs Pi Roam 1.12 or newer.
 3. Start a new chat in Pi Roam. Under the message field, press the agent to add it. Do this once per agent.
 4. Choose a folder, press the agent again, and pick one of its models.
 
@@ -18,7 +18,13 @@ Claude Code and Codex need `npm`: adding them fetches a small adapter for each (
 - Lets the agent do everything without asking, unless you pick another mode. The mode is a dropdown beside the model, and on the start screen.
 - In a mode that asks, it asks you in the chat and in the Inbox.
 - Lets you change agents in the middle of a chat. The new one is told what was said before.
-- Goes on with the agent's own session after a restart.
+- Tries to resume the external session after a restart. See the limits below.
+
+The picker uses the effort choices reported when the agent is added or refreshed. For example, `low`, `medium` and `high` do not imply `max`. Pi maps an older unsupported selection to an available level. The list is per agent; a CLI may further restrict an individual model.
+
+## If a turn stops
+
+After Pi sends a prompt, a broken connection does not tell us whether the agent already acted. The provider stops the turn instead of letting Pi automatically retry it. Check the file, service or other destination before asking again. A recorded interruption separates the next prompt from the failed one, including after a worker restart. This is not an exactly-once guarantee for a manual retry, a crash or an agent’s own retries. A refusal or a token or turn limit is not a successful answer.
 
 ## Good to know
 
@@ -28,7 +34,16 @@ Claude Code and Codex need `npm`: adding them fetches a small adapter for each (
 - Agents run with your rights on this machine. Only people who may use **This device** can add one.
 - Codex and Antigravity report no cost, so Pi shows $0.00 for them.
 - What you send while an agent works reaches it when its turn is over.
+- When Pi delegates through the ACP tools, each message uses the matching agent in the calling session. **Allow everything** also answers ACP permission requests for these turns, preferring a one-time grant. If no single visible provider matches, the plugin does not auto-approve. A change takes effect on the next message, not a pending question. Direct messages in the old session view do not inherit automatic approval.
 - Chats made with version 0.1 stay under **ACP Agent (old chats)** and still work.
+
+## What survives a switch
+
+Pi owns the transcript. Each agent has its own external session. In native chat, the plugin scopes new response IDs to the provider, Pi provider session, conversation and working folder. A fork gets its own external session. When compaction hides the ID, the plugin reads Pi’s recorded entries back to the most recent matching response, stopping at a reset or an inherited entry. Older IDs can be migrated only from a local entry; those IDs did not record the folder.
+
+The shared client tries `session/resume`, then `session/load` when supported. It ignores replayed events. If neither restores the session, native chat starts fresh with the available Pi context. A standalone or delegated session reports the failure instead of silently starting over without its history.
+
+Handoff uses the available user and assistant text (up to the last 200,000 characters of prior history, with an omission count), not private reasoning, historical attachments, or raw tool output. Other Pi tools are represented by name and success or failure. New images require an agent that accepts images. A queued message is not acknowledged on enqueue. A lost connection cannot prove whether an external action already ran: check its result before repeating it.
 
 ## Develop
 
@@ -41,9 +56,9 @@ See [Develop](../../README.md#develop) for setup.
 | `provider/`                                                     | Native Pi chat provider (`server`, `worker`, `store`, `stream-response`, `ui/`) |
 | `ui/`                                                           | Shared UI (`file-change`)                                                       |
 | `i18n/`                                                         | Translations (`en`, `zh-Hant`)                                                  |
-| `legacy/`                                                       | Pre-0.3 standalone sessions and their UI                                        |
+| `legacy/`                                                       | Standalone sessions, delegated tools and their UI                               |
 
-`npm test` runs against a stand-in agent, so it needs no login. `test/legacy/server.test.ts` needs the packages of an installed Pi Roam: with the ones from npm, the test server can't build plugins that use a built-in plugin's contract.
+`npm test` includes the server tests with stand-in agents. They need no login. `npm run test:server` runs just the server suite. It checks the native provider with a synthetic side effect followed by a lost reply, as well as delegated sessions.
 
 ## Delegated activity
 

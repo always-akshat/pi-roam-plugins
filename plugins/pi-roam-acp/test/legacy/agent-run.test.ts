@@ -15,6 +15,7 @@ function start(host: Partial<RunHost> = {}) {
 	const watching = new Set<() => void>();
 	const starts: string[] = [];
 	run = new AgentRun({
+		agent: "antigravity",
 		program: async () => ({ file: process.execPath, args: [FAKE], env: {} }),
 		folder: tmpdir(),
 		resume: undefined,
@@ -99,6 +100,7 @@ it("says when the agent dies, and starts it again where it was", async () => {
 	const { kept, starts, until } = start();
 	await run.send("die");
 	await until(rested);
+	assert.match(run.live.error, /outcome unknown.*Session: s1.*connection closed/i);
 	assert.equal(kept.at(-1)?.kind, "error");
 	await run.send("hi");
 	await until(rested);
@@ -144,3 +146,69 @@ it("goes on from a price that counts the earlier turns", async () => {
 	await until(rested);
 	assert.deepEqual([run.live.usage.cost, run.live.usage.lastCost], [2.25, 0.25]);
 });
+
+it("grants a delegated YOLO turn without carrying the choice into a manual turn", async () => {
+	const { kept, until } = start();
+	await run.send("edit", undefined, "allow-all");
+	await until((live) => rested(live) || live.state === "asking");
+	assert.equal(run.live.state, "resting");
+	assert.equal(kept[1]?.status, "done");
+	await run.send("edit");
+	await until((live) => live.state === "asking" || rested(live));
+	assert.equal(run.live.state, "asking");
+	await run.stop();
+	await until(rested);
+});
+
+it("never starts a YOLO prompt stopped during startup", async () => {
+	const { kept, until } = start();
+	await run.send("edit", undefined, "allow-all");
+	await run.stop();
+	await until((live) => rested(live) || live.state === "asking");
+	assert.equal(run.live.state, "resting");
+	assert.equal(
+		kept.some((item) => item.kind === "tool"),
+		false,
+	);
+});
+
+function restoring(mode: string) {
+	const file = fileURLToPath(new URL("../fixtures/restore-agent.mjs", import.meta.url));
+	return start({ resume: "saved", program: async () => ({ file: process.execPath, args: [file, mode], env: {} }) });
+}
+
+for (const mode of ["load", "both"])
+	it(`restores with ${mode} capabilities without saving replayed output`, async () => {
+		const { kept, starts, until } = restoring(mode);
+		await run.send("again");
+		await until(rested);
+		assert.deepEqual(
+			kept.map((item) => item.text),
+			["again", "live:saved"],
+		);
+		assert.deepEqual(starts, []);
+	});
+
+for (const mode of ["resume", "none"])
+	it(`does not discard history when restore fails with ${mode} capabilities`, async () => {
+		const { starts, until, kept } = restoring(mode);
+		await run.send("again");
+		await until(rested);
+		assert.equal(kept.at(-1)?.kind, "error");
+		assert.match(run.live.error, /Could not restore ACP session saved/);
+		await assert.rejects(run.wake(), /Could not restore ACP session saved/);
+		assert.deepEqual(starts, []);
+	});
+
+for (const reason of ["refusal", "max_tokens", "max_turn_requests", "cancelled"])
+	it(`marks ${reason} incomplete and preserves partial output and usage`, async () => {
+		const { kept, until } = start();
+		await run.send(reason);
+		await until(rested);
+		assert.ok(run.live.error.includes(reason));
+		assert.equal(run.live.usage.last?.output, 1);
+		assert.equal(kept[1]?.text, "Partial.");
+		assert.equal(kept[1]?.status, "failed");
+		assert.equal(kept.at(-1)?.kind, "error");
+		assert.equal(kept.at(-1)?.text, run.live.error);
+	});

@@ -1,11 +1,13 @@
-import { type ChildProcess, spawn } from "node:child_process";
-import { Readable, Writable } from "node:stream";
-import { type ClientConnection, client, methods, ndJsonStream } from "@agentclientprotocol/sdk/unstable";
+import type { AgentName } from "../acp/types.ts";
+import { interruption, unknownOutcome } from "../acp/prompt-outcome.ts";
+import { grant } from "../acp/permission.ts";
+import { ALLOW_ALL } from "../provider/contract.ts";
+import { pipeTo } from "../acp/process-pipe.ts";
+import { AcpSession } from "../acp/session.ts";
+import { methods } from "@agentclientprotocol/sdk/unstable";
 import type {
-	NewSessionRequest,
 	RequestPermissionRequest,
 	RequestPermissionResponse,
-	SessionConfigOption,
 	SessionUpdate,
 	ToolCallUpdate,
 } from "@agentclientprotocol/sdk/unstable";
@@ -14,6 +16,7 @@ import type { Program } from "../acp/programs.ts";
 import { type Ask, type Item, type Live, RESTING, type Sender, type Tokens, type Usage } from "../contract.ts";
 
 export type RunHost = {
+	readonly agent: AgentName;
 	readonly program: () => Promise<Program>;
 	readonly folder: string;
 
@@ -32,7 +35,6 @@ export type RunHost = {
 const IDLE_MS = 10 * 60_000;
 
 const TICK_MS = 80;
-const TEXT_MAX = 200_000;
 
 export class AgentRun {
 	#host: RunHost;
@@ -40,24 +42,42 @@ export class AgentRun {
 
 	#priced = 0;
 	#seq: number;
-	#resume: string | undefined;
-	#child: ChildProcess | undefined;
-	#connection: ClientConnection | undefined;
-	#starting: Promise<ClientConnection> | undefined;
+	readonly #link: AcpSession;
 	#session = "";
 	#tools = new Map<string, number>();
 	#waiting = new Map<string, (answer: RequestPermissionResponse) => void>();
 	#tick: NodeJS.Timeout | undefined;
 	#idle: NodeJS.Timeout | undefined;
-	#replaying = false;
 	#closed = false;
-	#stderr = "";
+	#allowAll = false;
+	#stopped = false;
 
 	constructor(host: RunHost) {
 		this.#host = host;
 		this.#live = { ...RESTING, usage: host.usage };
 		this.#seq = host.nextSeq;
-		this.#resume = host.resume;
+		this.#link = new AcpSession({
+			folder: host.folder,
+			resume: host.resume,
+			onRestoreFailure: "fail",
+			open: async () => {
+				const { file, args, env } = await host.program();
+				if (this.#closed) throw new Error("The session was closed.");
+				return pipeTo(file, args, { cwd: host.folder, env });
+			},
+			update: (update) => this.#update(update),
+			ask: (request) => this.#ask(request),
+			ready: ({ id, restored, options }) => {
+				this.#priced = 0;
+				this.#session = id;
+				if (!restored) host.started(id);
+				this.#show({ options });
+			},
+		});
+	}
+
+	get agent() {
+		return this.#host.agent;
 	}
 
 	get live(): Live {
@@ -65,29 +85,45 @@ export class AgentRun {
 	}
 
 	async wake(): Promise<void> {
-		await this.#connect();
+		await this.#link.connect();
 		this.#rest();
 	}
 
-	async send(text: string, from?: Sender): Promise<void> {
+	async send(text: string, from?: Sender, mode?: string): Promise<void> {
 		if (this.#live.state === "working" || this.#live.state === "asking" || this.#live.state === "starting")
 			throw new Error("The agent is still working. Stop it or wait for it to finish.");
 		clearTimeout(this.#idle);
 		this.#add({ kind: "user", text, status: "done", ...(from === undefined ? {} : { from }) });
 		this.#show({ state: "starting", error: "" });
-		void this.#turn(text);
+		this.#stopped = false;
+		void this.#turn(text, mode);
 	}
 
-	async #turn(text: string): Promise<void> {
+	async #turn(text: string, mode?: string): Promise<void> {
 		let error = "";
+		let awaitingResult = false;
 		const costBefore = this.#live.usage.cost ?? 0;
 		try {
-			const connection = await this.#connect();
+			const connection = await this.#link.connect();
+
+			const current = this.#live.options.find((option) => option.id === "mode");
+			const wanted = mode === ALLOW_ALL ? current?.choices.find(({ value }) => value === "default")?.value : mode;
+			if (!this.#stopped && wanted && current?.value !== wanted) {
+				await this.setOption("mode", wanted);
+				if (this.#live.options.find((option) => option.id === "mode")?.value !== wanted)
+					throw new Error(`The agent did not accept mode ${wanted}.`);
+			}
+			if (this.#closed) return;
+			if (this.#stopped) throw new Error("Stopped before sending the message.");
+			this.#allowAll = mode === ALLOW_ALL;
 			this.#show({ state: "working" });
-			const { usage } = await connection.agent.request(methods.agent.session.prompt, {
+			awaitingResult = true;
+			const { usage, stopReason } = await connection.agent.request(methods.agent.session.prompt, {
 				sessionId: this.#session,
 				prompt: [{ type: "text", text }],
 			});
+			awaitingResult = false;
+			error = interruption(stopReason) ?? "";
 			if (usage != null)
 				this.#spent({
 					input: usage.inputTokens,
@@ -96,15 +132,18 @@ export class AgentRun {
 					output: usage.outputTokens,
 				});
 		} catch (caught) {
-			error = this.#closed ? "" : wordsOf(caught, this.#stderr);
+			if (!this.#closed)
+				error = awaitingResult
+					? unknownOutcome(this.#session, caught, this.#link.stderr)
+					: wordsOf(caught, this.#link.stderr);
 		}
 
+		this.#allowAll = false;
 		const said = this.#live.items.at(-1)?.text.trim();
 		if (error !== "" && said !== error.trim()) this.#add({ kind: "error", text: error, status: "failed" });
 		this.#cancelAsks();
-		const items = this.#live.items.map((item) =>
-			item.status === "running" ? { ...item, status: "done" as const } : item,
-		);
+		const status = error ? "failed" : "done";
+		const items: Item[] = this.#live.items.map((item) => (item.status === "running" ? { ...item, status } : item));
 		this.#tools.clear();
 		const { usage } = this.#live;
 		if (usage.cost !== undefined)
@@ -124,9 +163,11 @@ export class AgentRun {
 	}
 
 	async stop(): Promise<void> {
+		this.#stopped = true;
+		this.#allowAll = false;
 		this.#cancelAsks();
-		if (this.#connection !== undefined && this.#live.state !== "resting")
-			await this.#connection.agent.notify(methods.agent.session.cancel, { sessionId: this.#session });
+		if (this.#link.connection !== undefined && this.#live.state !== "resting")
+			await this.#link.connection.agent.notify(methods.agent.session.cancel, { sessionId: this.#session });
 	}
 
 	answer(ask: string, answer: string): void {
@@ -138,7 +179,7 @@ export class AgentRun {
 	}
 
 	async setOption(option: string, value: string): Promise<void> {
-		const connection = await this.#connect();
+		const connection = await this.#link.connect();
 		const { configOptions } = await connection.agent.request(methods.agent.session.setConfigOption, {
 			sessionId: this.#session,
 			configId: option,
@@ -158,14 +199,7 @@ export class AgentRun {
 		clearTimeout(this.#tick);
 		this.#tick = undefined;
 		this.#cancelAsks();
-		this.#connection?.close();
-		this.#connection = undefined;
-		this.#starting = undefined;
-		const child = this.#child;
-		this.#child = undefined;
-		if (child === undefined || child.exitCode !== null) return;
-		child.kill("SIGTERM");
-		setTimeout(() => child.exitCode === null && child.kill("SIGKILL"), 3_000).unref();
+		this.#link.close();
 	}
 
 	#rest(): void {
@@ -175,80 +209,18 @@ export class AgentRun {
 		this.#idle.unref();
 	}
 
-	#connect(): Promise<ClientConnection> {
-		if (this.#connection?.signal.aborted === true) this.#letGo();
-		if (this.#connection !== undefined) return Promise.resolve(this.#connection);
-		this.#starting ??= this.#start().catch((error) => {
-			this.#letGo();
-			throw error;
-		});
-		return this.#starting;
-	}
-
-	async #start(): Promise<ClientConnection> {
-		const { file, args, env } = await this.#host.program();
-		if (this.#closed) throw new Error("The session was closed.");
-		this.#stderr = "";
-		this.#priced = 0;
-		const child = spawn(file, [...args], { cwd: this.#host.folder, env, stdio: ["pipe", "pipe", "pipe"] });
-		this.#child = child;
-		child.stderr.on("data", (data: Buffer) => {
-			this.#stderr = (this.#stderr + data.toString()).slice(-2_000);
-		});
-		const failed = new Promise<never>((_, reject) => child.once("error", reject));
-		failed.catch(() => {});
-		child.stdin.on("error", () => {});
-
-		const output = Readable.toWeb(child.stdout) as ReadableStream<Uint8Array>;
-		const connection = client({ name: "pi-roam-acp" })
-			.onNotification(methods.client.session.update, ({ params }) => this.#update(params.update))
-			.onRequest(methods.client.session.requestPermission, ({ params }) => this.#ask(params))
-			.connect(ndJsonStream(Writable.toWeb(child.stdin), output));
-		child.once("exit", () => {
-			if (this.#child === child) this.#letGo();
-		});
-		const { agent } = connection;
-		const { agentCapabilities } = await Promise.race([
-			agent.request(methods.agent.initialize, {
-				protocolVersion: 1,
-				clientInfo: { name: "pi-roam-acp", version: "0.1.0" },
-				clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
-			}),
-			failed,
-		]);
-		const at: NewSessionRequest = { cwd: this.#host.folder, mcpServers: [] };
-		let options: readonly SessionConfigOption[] | null | undefined;
-		if (this.#resume !== undefined && agentCapabilities?.sessionCapabilities?.resume != null) {
-			this.#session = this.#resume;
-
-			this.#replaying = true;
-			try {
-				({ configOptions: options } = await agent.request(methods.agent.session.resume, {
-					...at,
-					sessionId: this.#resume,
-				}));
-			} catch {
-				this.#session = "";
-				this.#resume = undefined;
-			} finally {
-				this.#replaying = false;
-			}
-		} else {
-			this.#session = "";
-		}
-		if (this.#session === "") {
-			const made = await agent.request(methods.agent.session.new, at);
-			this.#session = made.sessionId;
-			this.#resume = made.sessionId;
-			options = made.configOptions;
-			this.#host.started(made.sessionId);
-		}
-		this.#connection = connection;
-		this.#show({ options: optionsOf(options) });
-		return connection;
-	}
-
 	#ask(request: RequestPermissionRequest): Promise<RequestPermissionResponse> {
+		if (
+			this.#closed ||
+			this.#stopped ||
+			request.sessionId !== this.#session ||
+			(this.#live.state !== "working" && this.#live.state !== "asking")
+		)
+			return Promise.resolve({ outcome: { outcome: "cancelled" } });
+		if (this.#allowAll) {
+			const answer = grant(request.options);
+			if (answer) return Promise.resolve(answer);
+		}
 		const id = `${this.#seq}-${this.#waiting.size}-${request.toolCall.toolCallId}`.slice(0, 200);
 		const ask: Ask = {
 			id,
@@ -280,7 +252,6 @@ export class AgentRun {
 	}
 
 	#update(update: SessionUpdate): void {
-		if (this.#replaying) return;
 		switch (update.sessionUpdate) {
 			case "agent_message_chunk":
 				if (update.content.type === "text") this.#stream("agent", update.content.text);
@@ -338,7 +309,7 @@ export class AgentRun {
 			this.#add({ kind, text, status: "running" });
 			return;
 		}
-		const joined = { ...last, text: (last.text + text).slice(0, TEXT_MAX) };
+		const joined = { ...last, text: last.text + text };
 		this.#later({ items: [...this.#live.items.slice(0, -1), joined] });
 	}
 

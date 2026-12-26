@@ -1,30 +1,22 @@
+import { interruption, unknownOutcome } from "./prompt-outcome.ts";
+import { grant } from "./permission.ts";
 import {
-	type ClientConnection,
-	client,
 	type ContentBlock,
 	methods,
-	ndJsonStream,
-	type NewSessionRequest,
 	type PermissionOption,
 	type RequestPermissionRequest,
 	type RequestPermissionResponse,
-	type SessionConfigOption,
 	type SessionUpdate,
+	type StopReason,
 	type ToolCallUpdate,
 	type Usage as TurnUsage,
 } from "@agentclientprotocol/sdk/unstable";
 import { ALLOW_ALL, NEVER_ASK } from "../provider/contract.ts";
-import { changesOf, detailOf, optionsOf, textOf, toolOf, wordsOf } from "./protocol-parse.ts";
+import { changesOf, detailOf, optionsOf, textOf, toolOf } from "./protocol-parse.ts";
 import type { FileChange, Option, ToolKind } from "./types.ts";
 
-export type Pipe = {
-	readonly input: WritableStream<Uint8Array>;
-	readonly output: ReadableStream<Uint8Array>;
-
-	stderr(): string;
-	readonly ended: Promise<unknown>;
-	close(): void;
-};
+import { AcpSession, type Pipe } from "./session.ts";
+export type { Pipe } from "./session.ts";
 
 export type Permission = {
 	readonly title: string;
@@ -83,7 +75,7 @@ export class Step {
 export type TurnEvent =
 	| { readonly kind: "text" | "thought"; readonly text: string }
 	| { readonly kind: "step"; readonly step: Step }
-	| { readonly kind: "end"; readonly error: string | undefined; readonly aborted: boolean };
+	| { readonly kind: "end"; readonly error: string | undefined; readonly reason: StopReason | undefined };
 
 export type Figures = {
 	used: number;
@@ -93,15 +85,10 @@ export type Figures = {
 };
 
 export class AgentChat {
-	readonly #open: () => Promise<Pipe>;
-	readonly #folder: string;
-	#resume: string | undefined;
-	#pipe: Pipe | undefined;
-	#connection: ClientConnection | undefined;
-	#starting: Promise<ClientConnection> | undefined;
+	readonly #link: AcpSession;
+	#restored = false;
 	#options: readonly Option[] = [];
 	#images = false;
-	#replaying = false;
 	#steps = new Map<string, Step>();
 	#events: TurnEvent[] = [];
 	#waiters: (() => void)[] = [];
@@ -116,7 +103,16 @@ export class AgentChat {
 
 	heard = 0;
 
-	waiting: ContentBlock[] = [];
+	#inFlight = 0;
+	#cancelled = 0;
+	#interruptedThrough: number | undefined;
+	get interruptedThrough() {
+		return this.#interruptedThrough;
+	}
+	waiting: { blocks: ContentBlock[]; through: number } | undefined;
+	get sentThrough() {
+		return Math.max(this.heard, this.#inFlight, this.#cancelled, this.#interruptedThrough ?? 0);
+	}
 	session = "";
 
 	allowAll = false;
@@ -126,10 +122,29 @@ export class AgentChat {
 		readonly open: () => Promise<Pipe>;
 		readonly folder: string;
 		readonly resume?: string | undefined;
+		readonly interruptedThrough?: number | undefined;
 	}) {
-		this.#open = at.open;
-		this.#folder = at.folder;
-		this.#resume = at.resume;
+		this.#interruptedThrough = at.interruptedThrough;
+		this.#link = new AcpSession({
+			...at,
+			onRestoreFailure: "new",
+			update: (update) => this.#update(update),
+			ask: (request) => this.#ask(request),
+			ready: ({ id, restored, images, options }) => {
+				this.session = id;
+				this.#restored = restored;
+				this.#images = images;
+				this.#options = options;
+				this.#freshCost = restored;
+				if (!restored) {
+					this.heard = 0;
+					this.#cancelled = 0;
+					this.#costOffset = 0;
+					this.figures.cost = 0;
+					this.told = 0;
+				}
+			},
+		});
 	}
 
 	get working(): boolean {
@@ -141,8 +156,8 @@ export class AgentChat {
 	}
 
 	async start(): Promise<boolean> {
-		await this.#connect();
-		return this.#resume === this.session;
+		await this.#link.connect();
+		return this.#restored;
 	}
 
 	async choose({ model, effort, mode }: Choice): Promise<void> {
@@ -154,32 +169,44 @@ export class AgentChat {
 		} else if (mode !== "") await this.#set("mode", mode);
 	}
 
-	prompt(content: readonly ContentBlock[]): void {
-		const connection = this.#connection;
+	prompt(content: readonly ContentBlock[], through = this.heard): void {
+		const connection = this.#link.connection;
 		if (connection === undefined || this.#turn !== undefined) throw new Error("The agent is not ready.");
-		const prompt = this.#images ? [...content] : content.filter(({ type }) => type !== "image");
+		if (!this.#images && content.some(({ type }) => type === "image"))
+			throw new Error("This agent cannot receive images. Choose an image-capable agent or send text instead.");
+		const prompt = [...content];
+		this.#inFlight = through;
 		this.last = undefined;
 		this.#turn = (async () => {
 			let error: string | undefined;
-			let aborted = false;
+			let reason: StopReason | undefined;
 			try {
 				const { stopReason, usage } = await connection.agent.request(methods.agent.session.prompt, {
 					sessionId: this.session,
 					prompt,
 				});
-				aborted = stopReason === "cancelled";
+				reason = stopReason;
+				error = interruption(reason);
 				this.last = usage ?? undefined;
 			} catch (caught) {
-				error = wordsOf(caught, this.#pipe?.stderr() ?? "");
+				error = unknownOutcome(this.session, caught);
 			}
 			for (const step of this.#steps.values()) {
 				step.asks?.answer(undefined);
-				if (step.status === "running") step.status = "done";
+				if (step.status === "running") step.status = error === undefined ? "done" : "failed";
 				step.changed();
 			}
 			this.#steps.clear();
+			if (error === undefined) {
+				this.heard = through;
+				this.#interruptedThrough = undefined;
+			} else {
+				this.waiting = undefined;
+				this.#interruptedThrough = through;
+			}
+			this.#inFlight = 0;
 			this.#turn = undefined;
-			this.#tell({ kind: "end", error, aborted });
+			this.#tell({ kind: "end", error, reason });
 		})();
 	}
 
@@ -206,10 +233,11 @@ export class AgentChat {
 
 	async stop(): Promise<void> {
 		const turn = this.#turn;
-		this.waiting = [];
+		this.waiting = undefined;
+		this.#cancelled = Math.max(this.#cancelled, this.#inFlight);
 		if (turn !== undefined) {
 			for (const step of this.#steps.values()) step.asks?.answer(undefined);
-			await this.#connection?.agent
+			await this.#link.connection?.agent
 				.notify(methods.agent.session.cancel, { sessionId: this.session })
 				.catch(() => {});
 			let timer: NodeJS.Timeout | undefined;
@@ -227,11 +255,7 @@ export class AgentChat {
 	}
 
 	close(): void {
-		this.#connection?.close();
-		this.#connection = undefined;
-		this.#starting = undefined;
-		this.#pipe?.close();
-		this.#pipe = undefined;
+		this.#link.close();
 	}
 
 	async #set(wanted: "model" | "effort" | "mode", value: string): Promise<void> {
@@ -239,7 +263,7 @@ export class AgentChat {
 		if (option === undefined || option.value === value || !option.choices.some((choice) => choice.value === value))
 			return;
 		const { configOptions } = await (
-			await this.#connect()
+			await this.#link.connect()
 		).agent.request(methods.agent.session.setConfigOption, {
 			sessionId: this.session,
 			configId: option.id,
@@ -248,75 +272,12 @@ export class AgentChat {
 		this.#options = optionsOf(configOptions);
 	}
 
-	#connect(): Promise<ClientConnection> {
-		if (this.#connection?.signal.aborted === true) this.close();
-		if (this.#connection !== undefined) return Promise.resolve(this.#connection);
-		this.#starting ??= this.#begin().catch((error: unknown) => {
-			const words = wordsOf(error, this.#pipe?.stderr() ?? "");
-			this.close();
-			throw new Error(words);
-		});
-		return this.#starting;
-	}
-
-	async #begin(): Promise<ClientConnection> {
-		const pipe = await this.#open();
-		this.#pipe = pipe;
-		const connection = client({ name: "pi-roam-acp" })
-			.onNotification(methods.client.session.update, ({ params }) => this.#update(params.update))
-			.onRequest(methods.client.session.requestPermission, ({ params }) => this.#ask(params))
-			.connect(ndJsonStream(pipe.input, pipe.output));
-		void pipe.ended.catch(() => {}).then(() => connection.close());
-		const { agent } = connection;
-		const { agentCapabilities } = await agent.request(methods.agent.initialize, {
-			protocolVersion: 1,
-			clientInfo: { name: "pi-roam-acp", version: "0.3.0" },
-			clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
-		});
-		this.#images = agentCapabilities?.promptCapabilities?.image === true;
-		const at: NewSessionRequest = { cwd: this.#folder, mcpServers: [] };
-		let options: readonly SessionConfigOption[] | null | undefined;
-		const known = this.session === "" ? this.#resume : this.session;
-		if (known !== undefined && agentCapabilities?.sessionCapabilities?.resume != null) {
-			this.#replaying = true;
-			try {
-				({ configOptions: options } = await agent.request(methods.agent.session.resume, {
-					...at,
-					sessionId: known,
-				}));
-				this.session = known;
-				this.#resume = known;
-			} catch {
-				this.session = "";
-			} finally {
-				this.#replaying = false;
-			}
-		} else this.session = "";
-		if (this.session === "") {
-			const made = await agent.request(methods.agent.session.new, at);
-			this.session = made.sessionId;
-			this.heard = 0;
-			options = made.configOptions;
-			this.#costOffset = 0;
-			this.#freshCost = false;
-			this.figures.cost = 0;
-			this.told = 0;
-		} else {
-			this.#freshCost = true;
-		}
-
-		this.#connection = connection;
-		this.#options = optionsOf(options);
-		return connection;
-	}
-
 	#tell(event: TurnEvent): void {
 		this.#events.push(event);
 		this.#waiters.shift()?.();
 	}
 
 	#update(update: SessionUpdate): void {
-		if (this.#replaying) return;
 		switch (update.sessionUpdate) {
 			case "agent_message_chunk":
 			case "agent_thought_chunk":
@@ -372,9 +333,8 @@ export class AgentChat {
 		if (this.#turn === undefined || this.rejectAll) return Promise.resolve({ outcome: { outcome: "cancelled" } });
 		const step = this.#step(toolCall);
 		if (this.allowAll) {
-			const yes =
-				options.find(({ kind }) => kind === "allow_once") ?? options.find(({ kind }) => kind.startsWith("allow"));
-			if (yes !== undefined) return Promise.resolve({ outcome: { outcome: "selected", optionId: yes.optionId } });
+			const answer = grant(options);
+			if (answer) return Promise.resolve(answer);
 		}
 		return new Promise((resolve) => {
 			step.asks = {

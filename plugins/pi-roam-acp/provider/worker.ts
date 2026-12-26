@@ -1,5 +1,6 @@
 import {
 	contribute,
+	uuidv7,
 	type FacetHost,
 	type FacetSelf,
 	type PiRoamPrincipal,
@@ -12,7 +13,7 @@ import {
 	type Provider,
 	BACKGROUND_CONTEXT,
 } from "@earendil-works/pi-roam/v1";
-import { type ConversationKey } from "@earendil-works/pi-roam/v1/harness";
+import { conversationKey, type ConversationKey } from "@earendil-works/pi-roam/v1/harness";
 import {
 	GenerationTask,
 	hook,
@@ -38,20 +39,22 @@ import { AgentChat, type Pipe, type Step } from "../acp/chat-client.ts";
 import type { AgentName } from "../acp/types.ts";
 import { respond } from "./stream-response.ts";
 
-const MARK = "\u0001geminixiang.acp:";
+import { previous, receiptOf, restore, scopeOf, type Receipt } from "./continuity.ts";
+const MARK = `\u0001geminixiang.acp:${uuidv7()}:`;
 
 const IDLE_MS = 10 * 60_000;
 const OUTPUT_MAX = 50_000;
 
 type Desk = {
+	requests: Map<string, { conversation: ConversationKey; receipt: Receipt | undefined }>;
 	harness: () => OpenHarness | undefined;
 	starter: () => MachineProcessStarter | undefined;
 };
 
-type Kept = { readonly chat: AgentChat; readonly folder: string; idle: NodeJS.Timeout | undefined };
+type Kept = { readonly scope: string; readonly chat: AgentChat; idle: NodeJS.Timeout | undefined };
 
 export function serveAgentsHere(host: FacetHost<PiRoamPrincipal>, self: FacetSelf): void {
-	const desk: Desk = { harness: () => undefined, starter: () => undefined };
+	const desk: Desk = { requests: new Map(), harness: () => undefined, starter: () => undefined };
 	const chats = new Map<string, Kept>();
 	const steps = new Map<string, Step>();
 	const learn = new Map<string, (model: string, size: number) => void>();
@@ -81,6 +84,7 @@ export function serveAgentsHere(host: FacetHost<PiRoamPrincipal>, self: FacetSel
 					chat.close();
 				}
 				chats.clear();
+				desk.requests.clear();
 				steps.clear();
 			}
 		});
@@ -111,8 +115,20 @@ export function serveAgentsHere(host: FacetHost<PiRoamPrincipal>, self: FacetSel
 						beforeRequest: async ({ messages }, api, context) => {
 							const { model } = await api.agent(context);
 							if (model === undefined || !agents.has(model.provider)) return undefined;
-							const mark: Message = { role: "user", content: `${MARK}${api.conversationId}`, timestamp: 0 };
+							const conversation = conversationKey(api.conversationId);
+							const token = `${MARK}${conversation}`;
+							const visible = receiptOf(messages, model.provider);
+							const receipt =
+								chats.has(`${conversation}/${model.provider}`) &&
+								visible?.id.startsWith(`${model.provider}/v2:`)
+									? visible
+									: await previous(api, model.provider, context);
+							desk.requests.set(token, { conversation, receipt });
+							const mark: Message = { role: "user", content: token, timestamp: 0 };
 							return { messages: [...messages, mark] };
+						},
+						onRunEnd: (_end, api) => {
+							desk.requests.delete(`${MARK}${api.conversationId}`);
 						},
 					}),
 				],
@@ -138,28 +154,36 @@ function provider(
 
 			const launch = given as Static<typeof Launch>;
 			const last = context.messages.at(-1);
-			const marked = last?.role === "user" && typeof last.content === "string" && last.content.startsWith(MARK);
-
-			const conversation = marked ? ((last.content as string).slice(MARK.length) as ConversationKey) : undefined;
-			const messages = marked ? context.messages.slice(0, -1) : context.messages;
+			const token =
+				last?.role === "user" && last.timestamp === 0 && typeof last.content === "string" ? last.content : "";
+			const request = desk.requests.get(token);
+			desk.requests.delete(token);
+			const conversation = request?.conversation;
+			const messages = request ? context.messages.slice(0, -1) : context.messages;
 			const harness = desk.harness();
 			if (harness === undefined) throw new Error("The session is still starting. Try again.");
 			const place =
 				conversation === undefined ? undefined : await harness.location(conversation, BACKGROUND_CONTEXT);
 			if (place === undefined && conversation !== undefined)
 				throw new Error("A coding agent needs a folder to work in. Choose one below the message field.");
+			const at = place ?? Object.values(harness.locations.value)[0];
+			if (at === undefined || at.machine !== launch.device) throw new Error("ACP requires a folder on This device.");
 			const key = `${conversation ?? "aside"}/${launch.thing}`;
+			const scope = scopeOf(launch.thing, conversation ?? "aside", options?.sessionId, at.folder);
+			const saved = restore(request?.receipt, scope, launch.thing);
 			let kept = conversation === undefined ? undefined : chats.get(key);
 
-			if (kept !== undefined && kept.folder !== place?.folder) {
+			if (
+				kept !== undefined &&
+				(kept.scope !== scope || (!saved && kept.chat.heard > 0 && !kept.chat.working && !kept.chat.peek()))
+			) {
 				clearTimeout(kept.idle);
 				await kept.chat.stop();
 				kept.chat.close();
+				chats.delete(key);
 				kept = undefined;
 			}
 			if (kept === undefined) {
-				const at = place ?? Object.values(harness.locations.value)[0];
-				if (at === undefined) throw new Error("A coding agent needs a folder to work in.");
 				const open = async () => {
 					const env = await harness.env(at, BACKGROUND_CONTEXT);
 					const starter = desk.starter();
@@ -167,12 +191,14 @@ function provider(
 					return pipeOf(starter, env, launch);
 				};
 
-				const mine = `${launch.thing}/`;
-				const known = messages.findLast((one) => one.role === "assistant" && one.responseId?.startsWith(mine));
-				const resume = known?.role === "assistant" ? known.responseId?.slice(mine.length) : undefined;
-				const chat = new AgentChat({ open, folder: at.folder, resume: place === undefined ? undefined : resume });
-				if (resume !== undefined && known !== undefined) chat.heard = known.timestamp;
-				kept = { chat, folder: at.folder, idle: undefined };
+				const chat = new AgentChat({
+					open,
+					folder: at.folder,
+					resume: saved?.session,
+					interruptedThrough: saved?.interruptedThrough,
+				});
+				chat.heard = saved?.heard ?? 0;
+				kept = { chat, scope, idle: undefined };
 				if (conversation !== undefined) chats.set(key, kept);
 			}
 			const { chat } = kept;
@@ -195,14 +221,10 @@ function provider(
 			}
 			return {
 				chat,
-				name: launch.thing,
+				name: scope,
 				choice: {
 					model: model.id,
-					effort:
-						options?.reasoning === undefined
-							? undefined
-							: (model.thinkingLevelMap?.[options.reasoning] ?? undefined),
-
+					effort: model.thinkingLevelMap?.[options?.reasoning ?? "off"] ?? undefined,
 					mode: conversation === undefined ? "" : launch.mode,
 				},
 				messages,
