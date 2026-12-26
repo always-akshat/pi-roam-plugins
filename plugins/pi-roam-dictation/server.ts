@@ -35,10 +35,13 @@ export default defineFacet((host) => {
 			async () => new Whisper(modelPath(dataDir)),
 			(running) => running.stop(),
 		);
+		let generation = 0;
 		const look = async () => {
 			if (recognizer.value === "downloading") return;
-			if ((await whisperProgram()) === undefined) recognizer.set("noProgram");
-			else recognizer.set((await hasModel(dataDir)) ? "ready" : "noModel");
+			const started = generation;
+			const status =
+				(await whisperProgram()) === undefined ? "noProgram" : (await hasModel(dataDir)) ? "ready" : "noModel";
+			if (started === generation) recognizer.set(status);
 		};
 		const downloads = new AbortController();
 		self.onLive(look);
@@ -57,6 +60,7 @@ export default defineFacet((host) => {
 			download: async () => {
 				await look();
 				if (recognizer.value !== "noModel") return null;
+				generation++;
 				recognizer.set("downloading");
 				percent.set(0);
 				void downloadModel(

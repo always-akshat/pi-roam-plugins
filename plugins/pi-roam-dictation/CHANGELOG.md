@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.1.4]
+
+- Stop loading speech servers promptly and isolate process and download lifetimes.
+
 ## [0.1.3]
 
 - Sentences keep their order when the message box has no cursor. New ones landed in front.
