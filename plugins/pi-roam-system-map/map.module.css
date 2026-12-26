@@ -206,11 +206,11 @@
 	}
 }
 @media (prefers-color-scheme: dark) {
-	.stage g[role="treeitem"] rect {
+	.stage g[role="treeitem"] rect:not([data-map-focus]) {
 		fill: #243441;
 		stroke: #566a7b;
 	}
-	.stage g[role="treeitem"][aria-selected="true"] rect {
+	.stage g[role="treeitem"][aria-selected="true"] rect:not([data-map-focus]) {
 		stroke: #8de2cc;
 	}
 	.stage g[role="treeitem"] text {

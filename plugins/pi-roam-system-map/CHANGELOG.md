@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.4]
+
+- Pinch around the pointer on Mac, pan with two fingers and use smaller zoom steps.
+
+## [0.1.3]
+
+- Show shared focus as a separate ring without replacing the reader’s local selection.
+
 ## [0.1.2]
 
 - Offer a generic starter and custom JSON only. Existing maps are unchanged.

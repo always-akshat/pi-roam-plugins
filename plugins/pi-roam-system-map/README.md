@@ -1,6 +1,6 @@
 # System Map
 
-Create a System Map in Pi Roam with **+ New**, or ask the agent to draw one. Start with a generic API and database, or paste your own JSON. The agent can inspect a project on request; the map does not scan it automatically. Open **⋯** for paths, editing and export. Select a service for details, drag the canvas, zoom using the wheel or buttons and double-click to fit. Export SVG saves the diagram. Editors can replace the JSON. A revision conflict preserves the local draft instead of overwriting newer changes.
+Create a System Map in Pi Roam with **+ New**, or ask the agent to draw one. Start with a generic API and database, or paste your own JSON. The agent can inspect a project on request; the map does not scan it automatically. Open **⋯** for paths, editing and export. Select a service for details, drag the canvas, pinch to zoom around the pointer on Mac or use Ctrl + wheel, pan with two fingers on Mac and double-click to fit. Export SVG saves the diagram. Editors can replace the JSON. A revision conflict preserves the local draft instead of overwriting newer changes.
 
 ```json
 {
