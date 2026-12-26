@@ -44,7 +44,7 @@ function useServers(pi: WorkspaceId | undefined, mayAdd: boolean): Connections |
 	);
 	const holds = useHeldEach(McpServerKind.contract, params, SERVER);
 	return useMemo(() => {
-		if (pi === undefined || rows === undefined || holds.some(({ kind }) => kind === "loading")) return undefined;
+		if (pi === undefined || rows === undefined) return undefined;
 		const servers = new Map<string, Connection>();
 		const own: Connection[] = [];
 		for (const [at, hold] of holds.entries()) {
@@ -58,6 +58,6 @@ function useServers(pi: WorkspaceId | undefined, mayAdd: boolean): Connections |
 		const of = (service: Service) => servers.get(addressOf(service.url));
 		const all = [...servers.values(), ...own];
 		const connected = all.filter(({ server }) => server.data.status.kind === "connected").length;
-		return { pi, mayAdd, of, own, connected };
+		return { pi, mayAdd: mayAdd && !holds.some((hold) => hold.kind === "loading"), of, own, connected };
 	}, [holds, mayAdd, pi, rows]);
 }
