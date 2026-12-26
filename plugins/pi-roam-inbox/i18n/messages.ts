@@ -28,7 +28,7 @@ export const messages = inboxPlugin.messages({
 		readerOff:
 			"Choosing a model sends existing and future GitHub threads, including private text and comments, to its provider. Charges may apply.",
 		readerOn: "This model reads each GitHub thread that changes, with its full text and comments. It can be wrong.",
-		reading: (count: number) => `Reading ${formatNumber(count)} GitHub threads…`,
+		reading: (count: number) => `${formatNumber(count)} GitHub threads pending. Older briefs may be out of date.`,
 		tickRead: "Read",
 		tickAdd: "Add",
 	},
@@ -57,7 +57,7 @@ export const messages = inboxPlugin.messages({
 		notSorted: "未分類",
 		readerOff: "選擇模型後，現有與後續 GitHub 討論（含私人專案的完整內文和留言）會送至該模型，可能產生費用。",
 		readerOn: "GitHub 項目有新動態時，這個模型會讀完整內文和留言。它可能會看錯。",
-		reading: (count: number) => `正在讀 ${formatNumber(count)} 件 GitHub 項目…`,
+		reading: (count: number) => `${formatNumber(count)} 件 GitHub 項目待更新，舊摘要可能已過時。`,
 		tickRead: "讀取",
 		tickAdd: "新增",
 	},

@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.5.1]
+
+- Keep the last successful brief during temporary failures and retry with a bounded delay.
+
 ## [0.5.0]
 
 - Show personal actions first. Keep unverified work, follow-ups and quiet threads separate, searchable and read-only.
